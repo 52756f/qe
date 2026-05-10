@@ -318,8 +318,9 @@ func (e *Editor) writeClipboard() {
 		}
 	}
 
-	// Fallback: xclip oder xsel
+	// Fallback: wl-copy (Wayland), xclip oder xsel (X11)
 	for _, args := range [][]string{
+		{"wl-copy"},
 		{"xclip", "-selection", "clipboard"},
 		{"xsel", "--clipboard", "--input"},
 	} {
