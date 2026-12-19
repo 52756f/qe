@@ -13,7 +13,7 @@
 | Terminal I/O | github.com/gdamore/tcell/v2 | v2.13.9 |
 | Syntax highlighting | github.com/alecthomas/chroma/v2 | v2.24.1 |
 | Clipboard | github.com/f1bonacc1/glippy | v1.2.0 |
-| Testing | Go `testing` package (`main_test.go`, 88 tests) | stdlib |
+| Testing | Go `testing` package (`main_test.go`, 107 tests) | stdlib |
 
 ---
 
@@ -29,7 +29,7 @@ go build -o qe .             # explicit output name
 go build -buildvcs=false -o qe .   # build without VCS info (used for VPS deploys per README)
 
 # Test
-go test ./...                # 88 tests in main_test.go
+go test ./...                # 107 tests in main_test.go
 go test -v ./...             # verbose per-test output
 go vet .                     # static analysis, not automated
 
@@ -97,16 +97,18 @@ qe is a terminal application; its "API" is keyboard and mouse input dispatched i
 | Ctrl+C | Copy selection (or current line) to internal + system clipboard |
 | Ctrl+V | Paste from system clipboard (falls back to internal clipboard) |
 | F8 | Delete current line |
-| Tab | Insert spaces to next tab stop (`tabWidth = 4`) |
+| Tab | Insert spaces to next tab stop (`tabWidth = 4`); on a non-empty selection, indents every touched line instead (selection stays active) |
 | *(printable rune)* | Insert character (replaces selection if active) |
 
 ### Modal prompts (`HandlePrompt`, `main.go:525-604`)
 | Prompt | Keys |
 |--------|------|
 | `promptSaveExit` | J/Y = save & quit, N = quit without saving, Esc = cancel |
-| `promptSaveAs` | Enter = confirm filename & save, Esc = cancel, Backspace, printable runes |
+| `promptSaveAs` | Enter = confirm filename & save (or ask to overwrite if the target exists and differs from the open file), Esc = cancel, Backspace, printable runes |
+| `promptSaveAsOverwrite` | J/Y = overwrite & save, N = back to `promptSaveAs` (keeps the typed filename), Esc = cancel Save As entirely |
 | `promptSearch` | Enter = search (repeats last term if input empty), Esc = cancel |
 | `promptGoto` | Enter = jump to line (digit-only input, validated 1..lineCount, invalid shows a status message), Esc = cancel |
+| `promptExternalChangeConfirm` | J/Y = save anyway, N = cancel, Esc = cancel (also cancels a pending quit) |
 
 ### Mouse (`main.go:471-516`)
 | Action | Behavior |
@@ -150,6 +152,8 @@ There is no database — the "data model" is the in-memory `Editor` struct and i
 | `lastWasRune` | `bool` | groups consecutive rune inserts into one undo step |
 | `statusMsg` | `string` | transient message shown in the bottom bar (e.g. clipboard failures) |
 | `statusMsgTime` | `time.Time` | when `statusMsg` was set — cleared from display after `statusMsgDuration` (3s) |
+| `diskModTime`, `diskSize` | `time.Time`, `int64` | the open file's mtime/size recorded right after load/save (`markSaved`), used by `externallyModified`/`trySave` to detect external changes before overwriting (see D-015) |
+| `diskStatOK` | `bool` | whether `diskModTime`/`diskSize` are reliable (false if `os.Stat` failed, e.g. a new/unsaved file) |
 
 ### `undoState` (main.go:25-29)
 | Field | Type |
@@ -158,7 +162,8 @@ There is no database — the "data model" is the in-memory `Editor` struct and i
 | `cursorX`, `cursorY` | `int` |
 
 ### `promptKind` (main.go:31-38)
-`iota` enum: `promptNone`, `promptSaveExit`, `promptSearch`, `promptSaveAs`, `promptGoto`
+`iota` enum: `promptNone`, `promptSaveExit`, `promptSearch`, `promptSaveAs`, `promptGoto`,
+`promptSaveAsOverwrite`
 
 ### `styleSpan` (added 2026-12-19, see D-011)
 `{start, end int; style tcell.Style}` — a contiguous rune range `[start, end)` of one
@@ -311,3 +316,5 @@ no real `tcell.Screen` needed for keys that don't call `e.screen.Size()`.
 | 2026-12-19 | Verified during redo feature planning — refreshed stale test count (19 → 69), added `redoStack` field and `snapshotState`/`pushUndoState`/`applyRedo` functions (section 6/8) |
 | 2026-12-19 | Horizontal scrolling feature — added `scrollX` field (section 6), new "Scrolling" entry (section 7), refreshed test count (69 → 72) |
 | 2026-12-19 | Auto-indent, Ctrl+Left/Right word movement, Ctrl+L go-to-line (`promptGoto`), and `buildHighlights` memory fix (`hlStyles` → `[][]styleSpan` + `styleAt`) — sections 5, 6, 7 updated, test count refreshed (72 → 88) |
+| 2026-12-19 | Save As overwrite confirmation — new `promptSaveAsOverwrite` prompt kind and `performSaveAs` helper (section 5/6), test count refreshed (88 → 93) |
+| 2026-12-19 | Four "mittel" AUDIT_REPORT.md fixes bundled: `hadFinalNewline` now derived on Enter-at-buffer-end (#9), Tab indents an active selection instead of deleting it (#10), `writeFileAtomic`'s non-atomic fallback reports via a new `nonAtomic` return value and a status message (#12), and a new `promptExternalChangeConfirm` prompt + `trySave`/`externallyModified` warn before overwriting a file changed on disk since load/save (#13) — sections 5/6 updated, test count refreshed (93 → 107) |

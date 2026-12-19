@@ -36,6 +36,11 @@ Use `make install PREFIX=$HOME/.local` for a user-local installation.
 - Auto-indent: Enter carries over the leading whitespace of the current line
 - Word movement with **Ctrl+Left / Ctrl+Right** (Shift to extend the selection)
 - Go to line with **Ctrl+L**
+- Save As asks for confirmation before overwriting an existing, different file
+- Saving warns if the file changed on disk since it was opened (another editor, `git checkout`, …) before silently overwriting it
+- Tab on an active selection indents every touched line instead of deleting the selection
+- Pressing Enter at the very end of the buffer and saving correctly preserves the new trailing blank line on reload
+- A non-atomic save (read-only directory) shows a status message instead of saving silently
 - Page Up/Down, Home/End
 - Cross-platform terminal I/O via [tcell](https://github.com/gdamore/tcell)
 

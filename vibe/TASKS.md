@@ -12,6 +12,12 @@ developer, distributed via `go install`.
 
 ## Active work
 
+✅ hadFinalNewline-Ableitung, Tab rückt Auswahl ein, Statusmeldung bei nicht-atomarem Speichern, Warnung bei externer Dateiänderung — fixed 2026-12-19 (4/4 ✅)
+   Quelle: AUDIT_REPORT.md Befunde Nr. 9, 10, 12, 13 (alle mittel) — Empfehlung 5 aus Abschnitt 4
+
+✅ SaveAs-Überschreib-Rückfrage — fixed 2026-12-19 (3/3 ✅)
+   Quelle: AUDIT_REPORT.md Befund Nr. 11 (mittel)
+
 ✅ Auto-Einrückung, Wortbewegung, Gehe zu Zeile, buildHighlights-Speicher — fixed 2026-12-19 (4/4 ✅)
    Quelle: AUDIT_REPORT.md Prio 4/5/6 (fehlende Funktionen) + Befund Nr. 5 (schwerwiegend bei großen Dateien)
    → Full specs: vibe/features/2026-12-19-navigation-and-highlight-memory/
@@ -75,6 +81,48 @@ Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
 
 ## What just happened
 
+✅ Vier weitere "mittel"-Befunde aus AUDIT_REPORT.md auf einmal umgesetzt
+(Abschnitt 4, Empfehlung 5 — bewusst zusammen committet statt einzeln):
+1. **hadFinalNewline-Ableitung** (Befund Nr. 9): Enter genau am Pufferende
+   erzeugt eine neue leere letzte Zeile; ohne Fix ging diese beim nächsten
+   Laden wieder verloren, weil `hadFinalNewline` sonst nur beim Laden gesetzt
+   wurde. Fix: in `KeyEnter` wird `hadFinalNewline` auf `true` gesetzt, sobald
+   die neue aktuelle Zeile sowohl leer als auch die letzte im Puffer ist.
+2. **Tab rückt Auswahl ein statt zu löschen** (Befund Nr. 10): eine aktive,
+   nicht-leere Auswahl wird bei Tab zeilenweise um 4 Leerzeichen eingerückt
+   (Auswahl bleibt aktiv, mehrfaches Tab rückt weiter ein) statt gelöscht zu
+   werden; eine leere (nulldimensionale) Auswahl fällt weiterhin auf normales
+   Tab-Einfügen zurück. Shift+Tab-Ausrücken bewusst nicht mitgebaut (eigene,
+   zurückgestellte Funktion).
+3. **Statusmeldung bei nicht-atomarem Speichern** (Befund Nr. 12):
+   `writeFileAtomic` meldet jetzt zusätzlich per `bool`, ob auf den direkten
+   (nicht-atomaren) Schreibpfad zurückgefallen wurde (schreibgeschütztes
+   Verzeichnis, Datei selbst aber beschreibbar); `saveFile` zeigt dann eine
+   Statusleisten-Meldung statt still zu speichern.
+4. **Warnung bei externer Dateiänderung** (Befund Nr. 13): neuer
+   `promptExternalChangeConfirm`-Prompt plus `trySave`/`externallyModified`
+   — vor dem Überschreiben der bereits offenen Datei (Ctrl+S, Speichern-und-
+   Beenden) wird mtime/Größe gegen den beim Laden/letzten Speichern gemerkten
+   Stand geprüft; bei Abweichung fragt qe nach, statt still zu überschreiben.
+   Bewusst nicht für Speichern-unter auf ein anderes Ziel verdrahtet — das
+   deckt die Überschreib-Rückfrage (Befund Nr. 11) bereits ab.
+
+14 neue Tests, alle 107 Tests grün, Build/`go vet` sauber. README/SPEC.md/
+SPEC_INDEX.md/CODEBASE.md/CLAUDE.md aktualisiert. Noch **nicht committet** —
+soll laut Anweisung zusammen mit der SaveAs-Überschreib-Rückfrage (Befund
+Nr. 11, siehe unten) in einem gemeinsamen Commit landen.
+
+✅ Bug fixed: Save As überschrieb ein bereits existierendes Ziel kommentarlos,
+auch wenn es nicht die aktuell geöffnete Datei war (AUDIT_REPORT.md, Befund
+Nr. 11, mittel). Neuer Prompt-Typ `promptSaveAsOverwrite`: wenn der eingegebene
+Pfad existiert *und* vom aktuell offenen `filename` abweicht, fragt qe vor dem
+Schreiben nach (J=überschreiben, N=zurück zum Dateinamen-Prompt mit
+beibehaltenem Text, Esc=abbrechen). Neuer Helper `performSaveAs` fasst den
+eigentlichen Speichervorgang zusammen, von beiden Prompts aus aufgerufen. Das
+erneute Speichern der bereits geöffneten Datei (normales Ctrl+S-Verhalten über
+Ctrl+W) fragt weiterhin nicht nach. 5 neue Tests, alle 93 Tests grün, Build/
+`go vet` sauber. README/SPEC.md/SPEC_INDEX.md/CODEBASE.md aktualisiert.
+
 ✅ Vier Features/Fixes auf einmal umgesetzt (AUDIT_REPORT.md-Empfehlung, Abschnitt 4):
 1. **Auto-Einrückung bei Enter** (Prio 4): neue Zeile übernimmt die führende
    Einrückung (Leerzeichen/Tabs) des Textes vor dem Cursor, nicht der ganzen
@@ -137,3 +185,10 @@ fängt das unverändert ab, kein neuer Code dafür nötig. Regression test
 Things worth resolving next:
 1. Whether the compiled `qe` binary and the two unrelated scratch files (`neu.txt`,
    `resumeclaude`) should be gitignored/removed from the working tree.
+2. Combined commit + release build + push for the accumulated, currently
+   uncommitted work: Befund Nr. 11 (SaveAs-Überschreib-Rückfrage) and Befunde
+   Nr. 9/10/12/13 (hadFinalNewline, Tab-Einrücken, non-atomare Statusmeldung,
+   externe Dateiänderung) — pending user confirmation.
+3. Remaining AUDIT_REPORT.md findings not yet started: #6 (clipboard blocking
+   reads), #7 (undo full-snapshot budget), #8 (buildHighlights full-rebuild
+   cost), #14-#22 (various minor/strategic) — only on explicit request.

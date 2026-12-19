@@ -78,11 +78,13 @@ func versionLabel() string {
 }
 
 const (
-	promptNone     promptKind = iota
-	promptSaveExit            // Strg+X mit ungespeichertem Inhalt
-	promptSearch              // Strg+F Suche
-	promptSaveAs              // Strg+W Speichern unter
-	promptGoto                // Strg+L Gehe zu Zeile
+	promptNone                  promptKind = iota
+	promptSaveExit                         // Strg+X mit ungespeichertem Inhalt
+	promptSearch                           // Strg+F Suche
+	promptSaveAs                           // Strg+W Speichern unter
+	promptGoto                             // Strg+L Gehe zu Zeile
+	promptSaveAsOverwrite                  // Rückfrage: Speichern-unter-Ziel existiert bereits
+	promptExternalChangeConfirm            // Rückfrage: Datei wurde extern verändert
 )
 
 // Editor repräsentiert den Zustand unseres Texteditors
@@ -109,16 +111,19 @@ type Editor struct {
 	promptInput     []rune
 	exitAfterSave   bool
 	hlStyles        [][]styleSpan // Syntax-Highlighting-Stile als Spannen pro Zeile
-	hlDirty         bool            // Highlighting muss neu berechnet werden
-	hlDebounce      time.Time       // Zeitstempel der letzten Änderung (für Debounce)
+	hlDirty         bool          // Highlighting muss neu berechnet werden
+	hlDebounce      time.Time     // Zeitstempel der letzten Änderung (für Debounce)
 	undoStack       []undoState
 	redoStack       []undoState // Zustände, die durch Undo verworfen werden könnten; bei jedem neuen Edit geleert
-	undoBytes       int       // geschätzter Speicherbedarf der Undo-Historie
-	savedHash       uint64    // Hash des zuletzt gespeicherten Puffers
-	savedSet        bool      // savedHash wurde bereits gesetzt
-	lastWasRune     bool      // letzter Edit war Zeicheneingabe (für Undo-Gruppierung)
-	statusMsg       string    // vorübergehende Meldung in der unteren Statusleiste
-	statusMsgTime   time.Time // Zeitpunkt, zu dem statusMsg gesetzt wurde
+	undoBytes       int         // geschätzter Speicherbedarf der Undo-Historie
+	savedHash       uint64      // Hash des zuletzt gespeicherten Puffers
+	savedSet        bool        // savedHash wurde bereits gesetzt
+	diskModTime     time.Time   // mtime der Datei direkt nach Laden/Speichern
+	diskSize        int64       // Größe der Datei direkt nach Laden/Speichern
+	diskStatOK      bool        // ob diskModTime/diskSize verlässlich sind (os.Stat erfolgreich)
+	lastWasRune     bool        // letzter Edit war Zeicheneingabe (für Undo-Gruppierung)
+	statusMsg       string      // vorübergehende Meldung in der unteren Statusleiste
+	statusMsgTime   time.Time   // Zeitpunkt, zu dem statusMsg gesetzt wurde
 }
 
 // setStatusMsg zeigt eine vorübergehende Meldung in der unteren Statusleiste an
@@ -253,12 +258,16 @@ func (e *Editor) saveFile() error {
 	if e.hadFinalNewline && !(e.newFile && e.bufferEmpty()) {
 		sb.WriteString(sep)
 	}
-	if err := writeFileAtomic(e.filename, []byte(sb.String()), defaultFileMode); err != nil {
+	nonAtomic, err := writeFileAtomic(e.filename, []byte(sb.String()), defaultFileMode)
+	if err != nil {
 		return err
 	}
 	e.markSaved()
 	e.newFile = false
 	e.lastWasRune = false
+	if nonAtomic {
+		e.setStatusMsg("Gespeichert (nicht atomar — Verzeichnis ohne Schreibrecht)")
+	}
 	return nil
 }
 
@@ -289,7 +298,11 @@ func (e *Editor) scrollWheel(delta, textHeight int) {
 
 // writeFileAtomic schreibt über eine temporäre Datei und ersetzt das Ziel
 // anschließend per Rename. Bei einem Abbruch bleibt die Originaldatei intakt.
-func writeFileAtomic(filename string, data []byte, perm os.FileMode) error {
+// nonAtomic meldet, ob stattdessen auf einen direkten Schreibpfad zurück-
+// gefallen wurde, weil eine bestehende Datei ohne Verzeichnis-Schreibrecht
+// ersetzt werden musste — dort kann ein Abbruch mittendrin die
+// Originaldatei beschädigen (siehe D-014).
+func writeFileAtomic(filename string, data []byte, perm os.FileMode) (nonAtomic bool, err error) {
 	target := filename
 	if resolved, err := filepath.EvalSymlinks(filename); err == nil {
 		target = resolved
@@ -298,9 +311,9 @@ func writeFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			// Neue Datei: direkt schreiben, damit die Umask berücksichtigt wird.
-			return os.WriteFile(target, data, perm)
+			return false, os.WriteFile(target, data, perm)
 		}
-		return err
+		return false, err
 	}
 	mode := info.Mode().Perm()
 	dir := filepath.Dir(target)
@@ -309,9 +322,9 @@ func writeFileAtomic(filename string, data []byte, perm os.FileMode) error {
 		// Fallback für Verzeichnisse ohne Schreibrecht, in denen die Datei
 		// selbst aber beschreibbar ist (z.B. /etc/hosts).
 		if errors.Is(err, fs.ErrPermission) {
-			return os.WriteFile(target, data, mode)
+			return true, os.WriteFile(target, data, mode)
 		}
-		return err
+		return false, err
 	}
 	tmpName := f.Name()
 	removeTemp := func() {
@@ -320,28 +333,28 @@ func writeFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	}
 	if _, err := f.Write(data); err != nil {
 		removeTemp()
-		return err
+		return false, err
 	}
 	if err := f.Chmod(mode); err != nil {
 		removeTemp()
-		return err
+		return false, err
 	}
 	if err := f.Sync(); err != nil {
 		removeTemp()
-		return err
+		return false, err
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmpName)
-		return err
+		return false, err
 	}
 	if err := os.Rename(tmpName, target); err != nil {
 		os.Remove(tmpName)
 		if errors.Is(err, fs.ErrPermission) {
-			return os.WriteFile(target, data, mode)
+			return true, os.WriteFile(target, data, mode)
 		}
-		return err
+		return false, err
 	}
-	return nil
+	return false, nil
 }
 
 // saveWithStatus speichert den Puffer und meldet Fehler in der Statusleiste
@@ -493,6 +506,48 @@ func (e *Editor) markSaved() {
 	e.dirty = false
 	e.savedHash = e.bufferHash()
 	e.savedSet = true
+	if info, err := os.Stat(e.filename); err == nil {
+		e.diskModTime = info.ModTime()
+		e.diskSize = info.Size()
+		e.diskStatOK = true
+	} else {
+		e.diskStatOK = false
+	}
+}
+
+// externallyModified meldet, ob die geöffnete Datei auf der Platte seit dem
+// letzten Laden/Speichern verändert wurde (anderer Editor, git checkout, …).
+func (e *Editor) externallyModified() bool {
+	if e.filename == "" || !e.diskStatOK {
+		return false
+	}
+	info, err := os.Stat(e.filename)
+	if err != nil {
+		return false
+	}
+	return !info.ModTime().Equal(e.diskModTime) || info.Size() != e.diskSize
+}
+
+// trySave speichert die bereits geöffnete Datei — außer sie wurde seit dem
+// letzten Laden/Speichern extern verändert; dann wird stattdessen die
+// Überschreib-Rückfrage (promptExternalChangeConfirm) angezeigt. Gibt true
+// zurück, wenn der Editor danach beendet werden soll (nur wenn exitAfterSave
+// vom Aufrufer vorher gesetzt wurde).
+func (e *Editor) trySave() bool {
+	if e.externallyModified() {
+		e.prompt = promptExternalChangeConfirm
+		return false
+	}
+	e.prompt = promptNone
+	if err := e.saveWithStatus(); err != nil {
+		e.exitAfterSave = false
+		return false
+	}
+	if e.exitAfterSave {
+		e.exitAfterSave = false
+		return true
+	}
+	return false
 }
 
 // loadFile liest eine Datei und gibt den Inhalt als Zeilen zurück.
@@ -973,7 +1028,7 @@ func main() {
 					editor.prompt = promptSaveAs
 					editor.promptInput = nil
 				} else {
-					editor.saveWithStatus()
+					editor.trySave()
 				}
 			case tcell.KeyCtrlW:
 				editor.prompt = promptSaveAs
@@ -1052,6 +1107,27 @@ func main() {
 	}
 }
 
+// performSaveAs übernimmt path als neuen Dateinamen und speichert sofort —
+// gemeinsamer Endpunkt für den direkten Save-As-Pfad (Ziel existiert nicht
+// oder ist die bereits geöffnete Datei) und die Überschreib-Bestätigung.
+// Gibt true zurück, wenn der Editor danach beendet werden soll.
+func (e *Editor) performSaveAs(path string) bool {
+	e.filename = path
+	e.promptInput = nil
+	e.prompt = promptNone
+	e.hlDirty = true
+	e.hlDebounce = time.Now()
+	if err := e.saveWithStatus(); err != nil {
+		e.exitAfterSave = false
+		return false
+	}
+	if e.exitAfterSave {
+		e.exitAfterSave = false
+		return true
+	}
+	return false
+}
+
 // HandlePrompt verarbeitet Eingaben während ein Prompt aktiv ist.
 // Gibt true zurück wenn der Editor beendet werden soll.
 func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
@@ -1065,12 +1141,10 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 					e.prompt = promptSaveAs
 					e.exitAfterSave = true
 				} else {
-					if err := e.saveWithStatus(); err != nil {
-						e.prompt = promptNone
-						e.exitAfterSave = false
-						return false
+					e.exitAfterSave = true
+					if e.trySave() {
+						return true
 					}
-					return true
 				}
 			case 'n', 'N':
 				return true
@@ -1083,19 +1157,16 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 		switch ev.Key() {
 		case tcell.KeyEnter:
 			if len(e.promptInput) > 0 {
-				e.filename = string(e.promptInput)
-				e.promptInput = nil
-				e.prompt = promptNone
-				e.hlDirty = true
-				e.hlDebounce = time.Now()
-				if err := e.saveWithStatus(); err != nil {
-					e.exitAfterSave = false
-					return false
+				path := string(e.promptInput)
+				if path != e.filename {
+					if _, err := os.Stat(path); err == nil {
+						// Ziel existiert und ist nicht die bereits geöffnete Datei —
+						// vor dem Überschreiben nachfragen.
+						e.prompt = promptSaveAsOverwrite
+						return false
+					}
 				}
-				if e.exitAfterSave {
-					e.exitAfterSave = false
-					return true
-				}
+				return e.performSaveAs(path)
 			}
 		case tcell.KeyEscape:
 			e.promptInput = nil
@@ -1107,6 +1178,44 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 			}
 		case tcell.KeyRune:
 			e.promptInput = append(e.promptInput, ev.Rune())
+		}
+
+	case promptSaveAsOverwrite:
+		switch ev.Key() {
+		case tcell.KeyRune:
+			switch ev.Rune() {
+			case 'j', 'J', 'y', 'Y':
+				return e.performSaveAs(string(e.promptInput))
+			case 'n', 'N':
+				e.prompt = promptSaveAs
+			}
+		case tcell.KeyEscape:
+			e.promptInput = nil
+			e.prompt = promptNone
+			e.exitAfterSave = false
+		}
+
+	case promptExternalChangeConfirm:
+		switch ev.Key() {
+		case tcell.KeyRune:
+			switch ev.Rune() {
+			case 'j', 'J', 'y', 'Y':
+				e.prompt = promptNone
+				if err := e.saveWithStatus(); err != nil {
+					e.exitAfterSave = false
+					return false
+				}
+				if e.exitAfterSave {
+					e.exitAfterSave = false
+					return true
+				}
+			case 'n', 'N':
+				e.prompt = promptNone
+				e.exitAfterSave = false
+			}
+		case tcell.KeyEscape:
+			e.prompt = promptNone
+			e.exitAfterSave = false
 		}
 
 	case promptSearch:
@@ -1204,6 +1313,12 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		e.lines[e.cursorY+1] = append(indent, rightPart...)
 		e.cursorY++
 		e.cursorX = len(indent)
+		if e.cursorY == len(e.lines)-1 && len(e.lines[e.cursorY]) == 0 {
+			// Eine neue, echte Leerzeile am Pufferende entsteht nur, wenn das
+			// finale Newline beim Speichern mitgeschrieben wird — sonst
+			// kollabiert sie beim nächsten Laden wieder (siehe D-013).
+			e.hadFinalNewline = true
+		}
 		e.markChanged()
 
 	case tcell.KeyBackspace, tcell.KeyBackspace2:
@@ -1384,11 +1499,27 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		e.markChanged()
 
 	case tcell.KeyTab:
-		e.pushUndo()
 		e.lastWasRune = false
-		if e.selActive {
-			e.deleteSelection()
+		if e.selActive && !e.selectionEmpty() {
+			// Eine aktive, nicht-leere Auswahl wird zeilenweise eingerückt statt
+			// gelöscht (AUDIT_REPORT.md Befund Nr. 10) — die Auswahl bleibt dabei
+			// aktiv, damit mehrfaches Tab weiter einrücken kann.
+			e.pushUndo()
+			sy, _, ey, _ := e.selBounds()
+			indent := make([]rune, tabWidth)
+			for i := range indent {
+				indent[i] = ' '
+			}
+			for y := sy; y <= ey; y++ {
+				e.lines[y] = append(append([]rune{}, indent...), e.lines[y]...)
+			}
+			e.cursorX += tabWidth
+			e.selAnchorX += tabWidth
+			e.markChanged()
+			return
 		}
+		e.selActive = false
+		e.pushUndo()
 		spaces := tabWidth - (e.cursorX % tabWidth)
 		ins := make([]rune, spaces)
 		for i := range ins {
@@ -1615,6 +1746,10 @@ func (e *Editor) Draw() {
 		bottomMsg = " Änderungen speichern? [J=Ja  N=Nein  Esc=Abbrechen] "
 	case promptSaveAs:
 		bottomMsg = " Speichern unter: " + string(e.promptInput)
+	case promptSaveAsOverwrite:
+		bottomMsg = " '" + string(e.promptInput) + "' existiert bereits. Überschreiben? [J=Ja  N=Nein  Esc=Abbrechen] "
+	case promptExternalChangeConfirm:
+		bottomMsg = " Datei wurde extern geändert. Trotzdem überschreiben? [J=Ja  N=Nein  Esc=Abbrechen] "
 	case promptSearch:
 		bottomMsg = " Suchen: " + string(e.promptInput)
 	case promptGoto:

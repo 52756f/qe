@@ -355,6 +355,77 @@ func TestTabAfterTypingGetsItsOwnUndoStep(t *testing.T) {
 	assertLines(t, e, "")
 }
 
+// --- Tab mit aktiver Auswahl rückt ein statt zu löschen ---
+
+func TestTabIndentsSingleLineSelectionInsteadOfDeletingIt(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abcdef")
+	e.selAnchorY, e.selAnchorX = 0, 1
+	e.cursorY, e.cursorX = 0, 4
+	e.selActive = true
+
+	e.HandleEvent(keyEvent(tcell.KeyTab, ' '))
+
+	assertLines(t, e, "    abcdef")
+	if !e.selActive {
+		t.Fatal("selActive = false, want selection to stay active after indenting")
+	}
+	if e.cursorX != 8 {
+		t.Fatalf("cursorX = %d, want 8 (4 + tabWidth)", e.cursorX)
+	}
+	if e.selAnchorX != 5 {
+		t.Fatalf("selAnchorX = %d, want 5 (1 + tabWidth)", e.selAnchorX)
+	}
+}
+
+func TestTabIndentsEveryLineTouchedByMultiLineSelection(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "one", "two", "three")
+	e.selAnchorY, e.selAnchorX = 0, 1
+	e.cursorY, e.cursorX = 2, 2
+	e.selActive = true
+
+	e.HandleEvent(keyEvent(tcell.KeyTab, ' '))
+
+	assertLines(t, e, "    one", "    two", "    three")
+	if !e.selActive {
+		t.Fatal("selActive = false, want selection to stay active after indenting")
+	}
+}
+
+func TestTabIndentPushesExactlyOneUndoStep(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "one", "two")
+	e.selAnchorY, e.selAnchorX = 0, 0
+	e.cursorY, e.cursorX = 1, 3
+	e.selActive = true
+
+	e.HandleEvent(keyEvent(tcell.KeyTab, ' '))
+	if len(e.undoStack) != 1 {
+		t.Fatalf("undoStack has %d entries, want 1", len(e.undoStack))
+	}
+	e.applyUndo()
+	assertLines(t, e, "one", "two")
+}
+
+func TestTabWithEmptySelectionInsertsNormalTabInstead(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abcdef")
+	e.selAnchorY, e.selAnchorX = 0, 2
+	e.cursorY, e.cursorX = 0, 2 // Anker == Cursor: Auswahl ohne Ausdehnung
+	e.selActive = true
+
+	e.HandleEvent(keyEvent(tcell.KeyTab, ' '))
+
+	if e.selActive {
+		t.Fatal("selActive = true, want false — an empty selection resolves to a normal Tab")
+	}
+	assertLines(t, e, "ab  cdef") // nächster Tab-Stop nach Spalte 2 ist Spalte 4 (2 Leerzeichen)
+	if e.cursorX != 4 {
+		t.Fatalf("cursorX = %d, want 4", e.cursorX)
+	}
+}
+
 func TestUndoStackCapped(t *testing.T) {
 	e := newTestEditor()
 	for i := 0; i < maxUndoStates+50; i++ {
@@ -705,6 +776,127 @@ func TestSaveAsPromptExitsOnSuccessfulSave(t *testing.T) {
 	}
 }
 
+func TestSaveAsAsksForOverwriteConfirmationWhenTargetExists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed existing file: %v", err)
+	}
+	e := newTestEditor()
+	setLines(e, "new content")
+	e.prompt = promptSaveAs
+	e.promptInput = []rune(path)
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyEnter, 0)); exit {
+		t.Fatal("HandlePrompt() = true, want false — overwrite not yet confirmed")
+	}
+	if e.prompt != promptSaveAsOverwrite {
+		t.Fatalf("prompt = %v, want promptSaveAsOverwrite", e.prompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "original\n" {
+		t.Fatalf("file content = %q, want unchanged %q (not yet overwritten)", data, "original\n")
+	}
+}
+
+func TestSaveAsOverwriteConfirmYesSaves(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed existing file: %v", err)
+	}
+	e := newTestEditor()
+	setLines(e, "new content")
+	e.prompt = promptSaveAsOverwrite
+	e.promptInput = []rune(path)
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyRune, 'j')); exit {
+		t.Fatal("HandlePrompt() = true, want false (no exitAfterSave set)")
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone after confirming overwrite", e.prompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "new content\n" {
+		t.Fatalf("file content = %q, want %q", data, "new content\n")
+	}
+}
+
+func TestSaveAsOverwriteConfirmNoReturnsToPrompt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed existing file: %v", err)
+	}
+	e := newTestEditor()
+	setLines(e, "new content")
+	e.prompt = promptSaveAsOverwrite
+	e.promptInput = []rune(path)
+
+	e.HandlePrompt(keyEvent(tcell.KeyRune, 'n'))
+	if e.prompt != promptSaveAs {
+		t.Fatalf("prompt = %v, want promptSaveAs (back to editing the filename)", e.prompt)
+	}
+	if string(e.promptInput) != path {
+		t.Fatalf("promptInput = %q, want unchanged %q", e.promptInput, path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "original\n" {
+		t.Fatalf("file content = %q, want unchanged %q", data, "original\n")
+	}
+}
+
+func TestSaveAsOverwriteConfirmEscapeCancels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed existing file: %v", err)
+	}
+	e := newTestEditor()
+	e.prompt = promptSaveAsOverwrite
+	e.promptInput = []rune(path)
+	e.exitAfterSave = true
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyEscape, 0)); exit {
+		t.Fatal("HandlePrompt() = true, want false")
+	}
+	if e.prompt != promptNone || len(e.promptInput) != 0 {
+		t.Fatalf("prompt = %v, promptInput = %q, want promptNone and empty", e.prompt, e.promptInput)
+	}
+	if e.exitAfterSave {
+		t.Fatal("exitAfterSave = true after Escape, want false")
+	}
+}
+
+func TestSaveAsSameFilenameSkipsOverwritePrompt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed existing file: %v", err)
+	}
+	e := newTestEditor()
+	setLines(e, "new content")
+	e.filename = path // Datei ist bereits die aktuell geöffnete — kein "fremdes" Überschreiben
+	e.prompt = promptSaveAs
+	e.promptInput = []rune(path)
+
+	e.HandlePrompt(keyEvent(tcell.KeyEnter, 0))
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone (saved directly, no overwrite prompt)", e.prompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "new content\n" {
+		t.Fatalf("file content = %q, want %q", data, "new content\n")
+	}
+}
+
 // --- atomisches Speichern ---
 
 func TestSaveFilePreservesMode(t *testing.T) {
@@ -774,6 +966,196 @@ func TestSaveFileLeavesNoTempFiles(t *testing.T) {
 	}
 	if len(matches) != 0 {
 		t.Fatalf("temporary files left behind: %v", matches)
+	}
+}
+
+// --- nicht-atomarer Fallback von writeFileAtomic (keine Schreibrechte im Verzeichnis) ---
+
+func TestWriteFileAtomicFallsBackNonAtomicallyWhenDirIsReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatalf("failed to seed target file: %v", err)
+	}
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatalf("failed to make dir read-only: %v", err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0755) })
+
+	nonAtomic, err := writeFileAtomic(path, []byte("new"), 0644)
+	if err != nil {
+		t.Fatalf("writeFileAtomic() error = %v, want nil", err)
+	}
+	if !nonAtomic {
+		t.Fatal("nonAtomic = false, want true — CreateTemp must fail with ErrPermission in a read-only dir")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "new" {
+		t.Fatalf("file content = %q, want %q", data, "new")
+	}
+}
+
+func TestWriteFileAtomicReportsAtomicPathForOrdinaryWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatalf("failed to seed target file: %v", err)
+	}
+	nonAtomic, err := writeFileAtomic(path, []byte("new"), 0644)
+	if err != nil {
+		t.Fatalf("writeFileAtomic() error = %v, want nil", err)
+	}
+	if nonAtomic {
+		t.Fatal("nonAtomic = true, want false for an ordinary writable-dir save")
+	}
+}
+
+func TestSaveFileShowsStatusMessageOnNonAtomicFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatalf("failed to seed target file: %v", err)
+	}
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatalf("failed to make dir read-only: %v", err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0755) })
+
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "new")
+	e.hadFinalNewline = false
+
+	if err := e.saveFile(); err != nil {
+		t.Fatalf("saveFile() error = %v, want nil", err)
+	}
+	if e.statusMsg == "" {
+		t.Fatal("statusMsg is empty, want a non-atomic-fallback notice")
+	}
+}
+
+// --- Warnung bei externer Dateiänderung ---
+
+func TestTrySaveAsksForConfirmationWhenFileChangedExternallySinceLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed file: %v", err)
+	}
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "original")
+	e.markSaved() // simuliert den Zustand direkt nach dem Laden
+
+	// Ein anderer Prozess ändert die Datei, während qe sie offen hat.
+	if err := os.WriteFile(path, []byte("changed externally, much longer than before\n"), 0644); err != nil {
+		t.Fatalf("failed to simulate external change: %v", err)
+	}
+
+	setLines(e, "user edit")
+	if quit := e.trySave(); quit {
+		t.Fatal("trySave() = true, want false (must not quit before confirmation)")
+	}
+	if e.prompt != promptExternalChangeConfirm {
+		t.Fatalf("prompt = %v, want promptExternalChangeConfirm", e.prompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "changed externally, much longer than before\n" {
+		t.Fatalf("file content = %q, want unchanged (not yet confirmed)", data)
+	}
+}
+
+func TestTrySaveSavesDirectlyWhenNoExternalChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed file: %v", err)
+	}
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "original")
+	e.markSaved()
+
+	setLines(e, "user edit")
+	if quit := e.trySave(); quit {
+		t.Fatal("trySave() = true, want false (exitAfterSave not set)")
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone (no external change, direct save)", e.prompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "user edit\n" {
+		t.Fatalf("file content = %q, want %q", data, "user edit\n")
+	}
+}
+
+func TestExternalChangeConfirmYesSavesAnyway(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("original\n"), 0644); err != nil {
+		t.Fatalf("failed to seed file: %v", err)
+	}
+	e := newTestEditor()
+	e.filename = path
+	e.prompt = promptExternalChangeConfirm
+	setLines(e, "user edit")
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyRune, 'j')); exit {
+		t.Fatal("HandlePrompt() = true, want false (no exitAfterSave set)")
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone after confirming", e.prompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "user edit\n" {
+		t.Fatalf("file content = %q, want %q", data, "user edit\n")
+	}
+}
+
+func TestExternalChangeConfirmNoCancelsSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("changed externally\n"), 0644); err != nil {
+		t.Fatalf("failed to seed file: %v", err)
+	}
+	e := newTestEditor()
+	e.filename = path
+	e.prompt = promptExternalChangeConfirm
+	setLines(e, "user edit")
+
+	e.HandlePrompt(keyEvent(tcell.KeyRune, 'n'))
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone after declining", e.prompt)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "changed externally\n" {
+		t.Fatalf("file content = %q, want unchanged", data)
+	}
+}
+
+func TestExternalChangeConfirmEscapeCancelsQuit(t *testing.T) {
+	e := newTestEditor()
+	e.prompt = promptExternalChangeConfirm
+	e.exitAfterSave = true
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyEscape, 0)); exit {
+		t.Fatal("HandlePrompt() = true, want false")
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone", e.prompt)
+	}
+	if e.exitAfterSave {
+		t.Fatal("exitAfterSave = true after Escape, want false")
 	}
 }
 
@@ -1383,6 +1765,52 @@ func TestEnterMidWordKeepsIndentOnlyFromLeftPart(t *testing.T) {
 	assertLines(t, e, "    ba", "    r")
 	if e.cursorY != 1 || e.cursorX != 4 {
 		t.Fatalf("cursor = (%d,%d), want (1,4)", e.cursorY, e.cursorX)
+	}
+}
+
+// --- hadFinalNewline: Enter am Pufferende erzeugt eine echte Leerzeile ---
+
+func TestEnterAtBufferEndSetsHadFinalNewlineSoTheBlankLineSurvivesSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "a", "b")
+	e.hadFinalNewline = false // simuliert eine ohne abschließenden Zeilenumbruch geladene Datei
+	e.cursorY, e.cursorX = 1, 1
+	e.HandleEvent(keyEvent(tcell.KeyEnter, 0))
+	assertLines(t, e, "a", "b", "")
+	if !e.hadFinalNewline {
+		t.Fatal("hadFinalNewline = false, want true after Enter created a trailing blank line")
+	}
+
+	if err := e.saveFile(); err != nil {
+		t.Fatalf("saveFile() error = %v", err)
+	}
+	gotLines, _, _, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile() error = %v", err)
+	}
+	assertLines(t, e, "a", "b", "") // unverändert im Speicher
+	got := linesToStrings(gotLines)
+	want := []string{"a", "b", ""}
+	if len(got) != len(want) {
+		t.Fatalf("reloaded lines = %#v, want %#v (trailing blank line must survive the round-trip)", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("reloaded line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestEnterNotAtBufferEndLeavesHadFinalNewlineUnchanged(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "a", "b")
+	e.hadFinalNewline = false
+	e.cursorY, e.cursorX = 0, 1 // nicht die letzte Zeile
+	e.HandleEvent(keyEvent(tcell.KeyEnter, 0))
+	if e.hadFinalNewline {
+		t.Fatal("hadFinalNewline = true, want unchanged false (Enter did not happen at the buffer end)")
 	}
 }
 

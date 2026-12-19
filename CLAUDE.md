@@ -122,6 +122,20 @@ Full detail in `vibe/ARCHITECTURE.md`.
   line); Ctrl+Left/Right move by word (line-local); Ctrl+L opens a go-to-line prompt.
 - Syntax highlighting styles are stored as per-line coalesced spans (`styleSpan`),
   looked up via `styleAt` — not one `tcell.Style` per rune of the buffer.
+- Save As asks to confirm before overwriting an existing file that isn't the one
+  already open (`promptSaveAsOverwrite`); re-saving the currently open file never
+  prompts.
+- Pressing Enter exactly at the buffer's end forces `hadFinalNewline = true`, so the
+  new trailing blank line survives a save/reload round-trip.
+- Tab on a non-empty active selection indents every touched line (keeps the selection
+  active) instead of deleting it; an empty selection still falls through to a normal
+  Tab insert.
+- `writeFileAtomic` now reports (`nonAtomic bool`) when it had to fall back to a
+  direct, non-atomic write (read-only directory); `saveFile` shows a status message
+  when that happens.
+- Saving the already-open file (Ctrl+S, or save-and-quit) first checks whether it
+  changed on disk since load/save (`trySave`/`externallyModified`); if so, a
+  confirmation prompt (`promptExternalChangeConfirm`) appears before overwriting it.
 
 ---
 

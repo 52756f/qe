@@ -375,3 +375,135 @@
   applies; extracting `main()`'s key dispatch into testable methods remains out
   of scope and unresolved by this feature.
 - **Approved by**: human ("mache alles auf einmal")
+
+---
+## — Bug Start: SaveAs-Überschreib-Rückfrage — 2026-12-19
+> AUDIT_REPORT.md Befund Nr. 11 (mittel): Save As overwrote an existing target
+> silently, even if it wasn't the file currently open.
+> Tasks: regression tests → implementation → verify → docs
+---
+
+### D-012 — Fix: Save As asks before overwriting an existing, different file
+- **Date**: 2026-12-19
+- **Root cause**: `HandlePrompt`'s `promptSaveAs` Enter case set `e.filename` and
+  called `saveWithStatus()` unconditionally — no check whether `promptInput` named
+  an existing file, let alone one unrelated to the open buffer.
+- **Fix**: new `promptKind` value `promptSaveAsOverwrite`. On Enter in
+  `promptSaveAs`, if the typed path differs from `e.filename` and `os.Stat` finds
+  it, the editor switches to `promptSaveAsOverwrite` instead of saving; J/Y there
+  confirms and saves, N returns to `promptSaveAs` with the typed filename kept
+  (lets the user fix a typo without re-typing), Esc cancels Save As entirely
+  (matching `promptSaveAs`'s own Escape behavior). New helper
+  `performSaveAs(path string) bool` holds the actual save logic (set filename,
+  clear prompt state, mark highlighting dirty, save, honor `exitAfterSave`) —
+  shared between the two prompts so the save behavior itself isn't duplicated.
+- **Design call**: re-saving the file *already open* (`path == e.filename`) never
+  triggers the confirmation, even though the file "exists" — the audit's own
+  wording explicitly calls out overwriting "auch Dateien, die nicht der aktuelle
+  Buffer sind" as the problem; overwriting your own open buffer on Save As is just
+  the normal, expected save operation (how Ctrl+W pre-fills the current filename
+  and Enter alone resaves it), not an accidental clobber of someone else's file.
+- **Files in scope**: main.go (new `promptSaveAsOverwrite` value, `performSaveAs`
+  helper, `promptSaveAs`/new `promptSaveAsOverwrite` `HandlePrompt` cases, `Draw`
+  bottom-bar case), main_test.go (5 new tests), README.md, vibe/SPEC.md,
+  vibe/SPEC_INDEX.md, vibe/CODEBASE.md, CLAUDE.md
+- **CODEBASE.md update**: Yes — sections 1 (test count 88→93), 5 (`promptSaveAs`/
+  `promptSaveAsOverwrite` rows), 6 (`promptKind` enum), changelog
+- **ARCHITECTURE.md update**: No — follows the existing `promptSaveExit`
+  J/Y/N/Esc confirmation pattern exactly, no new pattern introduced
+- **Approved by**: human ("Mach die mittleren Befunde auch — fang mit der
+  SaveAs-Überschreib-Rückfrage an")
+
+### D-013 — Fix: hadFinalNewline not derived during editing
+
+- **Date**: 2026-12-19
+- **Root cause**: `hadFinalNewline` is set once, at load time, and never touched
+  again. Pressing Enter at the very end of the buffer appends a new, genuinely
+  empty last line to `e.lines`, but if the file was loaded without a trailing
+  newline (`hadFinalNewline == false`), `saveFile` still produces output that is
+  indistinguishable from "no blank line" — the blank line is silently lost on the
+  next load. Traced by hand: `lines=["a","b",""]` + `hadFinalNewline=false` →
+  `saveFile` writes `"a\nb\n"` (the separator before the trailing empty element
+  already ends the file in `\n`) → reloading sees `trailingNL=true`, strips the
+  trailing empty element → `lines=["a","b"]`, blank line gone.
+- **Fix**: in `KeyEnter`'s handler, right after the split and cursor move, if the
+  new current line is both empty and is the buffer's last line, force
+  `e.hadFinalNewline = true`. Narrow condition: auto-indented new lines contain
+  literal whitespace characters (not empty), so they're unaffected; edits not at
+  the buffer's end are unaffected.
+- **Files in scope**: main.go (`KeyEnter` case), main_test.go (2 new tests:
+  round-trip regression + a negative case for "not at buffer end")
+- **CODEBASE.md update**: No — logic-only change, no new field/pattern
+- **ARCHITECTURE.md update**: No — fits the existing "mutation sets state,
+  `markChanged()` called as before" pattern
+- **Approved by**: human ("Mach weiter mit den nächsten mittleren Befunden, dann
+  gemeinsam committen")
+
+### D-014 — Fix: Tab on an active selection now indents instead of deleting it
+
+- **Date**: 2026-12-19
+- **Root cause**: `KeyTab`'s handler called `e.deleteSelection()` unconditionally
+  when a selection was active, before inserting spaces — matching the behavior of
+  every other printable/Enter key, but surprising for Tab specifically, since most
+  editors use Tab-on-selection to indent.
+- **Fix**: `KeyTab` now checks `e.selActive && !e.selectionEmpty()` first; if true,
+  it prepends `tabWidth` spaces to every line in `e.selBounds()`'s range, shifts
+  `e.cursorX`/`e.selAnchorX` by `+tabWidth`, and leaves the selection active (so
+  repeated Tab presses indent further) — one `pushUndo()` per Tab press, not per
+  line. An active but empty (zero-width) selection clears `selActive` and falls
+  through to the normal single-position Tab insert, preserving prior behavior for
+  that case. Shift+Tab outdent deliberately NOT implemented — separate, deferred
+  feature (AUDIT_REPORT.md Prio 9).
+- **Files in scope**: main.go (`KeyTab` case), main_test.go (4 new tests: single-
+  line indent, multi-line indent, undo-step count, empty-selection-falls-through)
+- **CODEBASE.md update**: Yes — section 5 (Tab row note)
+- **ARCHITECTURE.md update**: No — follows the existing selection-handling pattern
+  (`selBounds`, `markChanged`)
+- **Approved by**: human ("Mach weiter mit den nächsten mittleren Befunden, dann
+  gemeinsam committen")
+
+### D-015 — Fix: non-atomic writeFileAtomic fallback now reported + external-change warning on save
+
+- **Date**: 2026-12-19
+- **Root cause (Befund Nr. 12)**: `writeFileAtomic` silently falls back to a
+  direct, non-atomic `os.WriteFile` when `os.CreateTemp` or `os.Rename` fails with
+  `fs.ErrPermission` (read-only directory, file itself writable) — `saveFile` had
+  no way to know this happened, so the user got no warning that a crash mid-write
+  could now corrupt the original file.
+- **Root cause (Befund Nr. 13)**: `saveFile` never checked whether the file on
+  disk had changed since qe loaded or last saved it — another process (another
+  editor, `git checkout`) could change the file, and the next Ctrl+S would
+  silently clobber those changes.
+- **Fix #12**: `writeFileAtomic` signature changed to
+  `(nonAtomic bool, err error)`; both `fs.ErrPermission` fallback sites return
+  `true`, every other path returns `false`. `saveFile` calls `e.setStatusMsg(...)`
+  when `nonAtomic` is true.
+- **Fix #13**: new `Editor` fields `diskModTime time.Time`, `diskSize int64`,
+  `diskStatOK bool`, populated by `markSaved()` (already called after both load and
+  save) via `os.Stat(e.filename)`. New method `externallyModified() bool` compares
+  the current on-disk mtime/size against those. New method `trySave() bool` checks
+  `externallyModified()` before actually saving the *already-open* file; if changed,
+  switches to a new `promptExternalChangeConfirm` prompt instead of saving (J/Y
+  saves anyway, N/Esc cancels, Esc also cancels a pending quit). Wired into Ctrl+S
+  and `promptSaveExit`'s save-and-quit branch — both previously called
+  `saveWithStatus()` directly.
+- **Design call**: scoped the external-change check to resaving the file already
+  open (Ctrl+S, save-and-quit) only — deliberately NOT wired into
+  `performSaveAs`/Save-As, since writing to a genuinely different target is
+  already covered by the overwrite-confirmation (D-012/Befund Nr. 11), a different
+  and already-handled scenario; the audit's own wording for Befund Nr. 13 ("während
+  der qe-Sitzung") matches the resave-the-open-file case.
+- **Environment check**: confirmed via `whoami`/`id` that the test environment runs
+  as a regular user (`franz`, uid 1000), not root — necessary for the
+  permission-restriction-based regression test (chmod a directory to 0555) to
+  behave reliably, since root bypasses Unix permission bits.
+- **Files in scope**: main.go (`writeFileAtomic` signature, `saveFile`,
+  `markSaved`, new `externallyModified`/`trySave`, new `promptExternalChangeConfirm`
+  value, `HandlePrompt`/`Draw` cases, Ctrl+S and `promptSaveExit` call sites),
+  main_test.go (3 tests for #12, 5 tests for #13)
+- **CODEBASE.md update**: Yes — section 1 (test count), 5 (new prompt row), 6
+  (new `Editor` fields), changelog
+- **ARCHITECTURE.md update**: No — `promptExternalChangeConfirm` follows the
+  existing J/Y/N/Esc confirmation-prompt pattern (`promptSaveAsOverwrite`)
+- **Approved by**: human ("Mach weiter mit den nächsten mittleren Befunden, dann
+  gemeinsam committen")

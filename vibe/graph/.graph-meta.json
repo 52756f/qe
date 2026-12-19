@@ -1,8 +1,8 @@
 {
   "version": 2,
   "created": "2026-09-05T11:32:06Z",
-  "last_updated": "2026-12-19T14:11:57Z",
-  "update_count": 5,
+  "last_updated": "2026-12-19T14:39:18Z",
+  "update_count": 7,
   "mode": "build",
   "nodes_planned": 0,
   "nodes_built": 1,
@@ -21,5 +21,5 @@
     "vibe/CODEBASE.md",
     "CLAUDE.md"
   ],
-  "note": "Incremental update for D-011 (auto-indent, word movement, go-to-line, buildHighlights span storage) \u2014 extends existing text-editing and syntax-highlighting concepts, no new nodes/edges needed."
+  "note": "Incremental update for D-013/D-014/D-015 (hadFinalNewline derivation, Tab-indents-selection, non-atomic-save status + external-change confirmation) \u2014 extends the existing text-editing and file-loading-and-saving concepts, no new nodes/edges needed."
 }

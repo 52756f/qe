@@ -38,11 +38,40 @@ the weight of a full IDE or the modal complexity of vim.
 - Ctrl+S saves to the current filename, or prompts for one (Save As) if none is set.
 - Ctrl+W always opens Save As, pre-filled with the current filename.
 - Ctrl+X quits; if there are unsaved changes, prompts to save first (J/Y/N/Esc).
+- Save As, on Enter with a non-empty filename: if the target path already exists on
+  disk *and* differs from the file currently open (re-saving your own open file
+  never prompts — that's an expected overwrite, not an accidental one), a second
+  prompt (`promptSaveAsOverwrite`) asks to confirm before writing. J/Y confirms and
+  saves; N returns to editing the filename (keeping the typed path); Esc cancels
+  Save As entirely (added 2026-12-19, see `vibe/DECISIONS.md` D-012; closes
+  AUDIT_REPORT.md Befund Nr. 11).
+- Pressing Enter exactly at the end of the buffer, creating a new trailing empty
+  line, forces `hadFinalNewline = true` so that blank line survives a save/reload
+  round-trip — without this, the line would silently disappear on reload because
+  the flag was otherwise only ever set once, at load time (added 2026-12-19, see
+  D-013; closes AUDIT_REPORT.md Befund Nr. 9).
+- `writeFileAtomic` falls back to a direct, non-atomic write (no temp file + rename)
+  when the target's directory has no write permission but the file itself does
+  (e.g. `/etc/hosts`-style paths); `saveFile` now surfaces this via a status-bar
+  message instead of saving silently (added 2026-12-19, see D-015; closes
+  AUDIT_REPORT.md Befund Nr. 12).
+- Saving to the already-open file (Ctrl+S, or Ctrl+X's save-and-quit) first checks
+  whether the file's on-disk mtime/size still match what was recorded at load or
+  last save; if they don't (another process changed it), a confirmation prompt
+  (`promptExternalChangeConfirm`) appears instead of silently overwriting it. J/Y
+  saves anyway, N or Esc cancels (Esc also cancels a pending quit). Save As to a
+  *different* target is covered separately by the overwrite-confirmation above, not
+  this check (added 2026-12-19, see D-015; closes AUDIT_REPORT.md Befund Nr. 13).
 
 **Acceptance criteria (inferred):**
 - [ ] Opening a nonexistent file path does not error — it starts a new empty buffer with that name
 - [ ] Saving preserves the file's original trailing-newline convention
 - [ ] Quitting with unsaved changes always prompts before discarding
+- [ ] Save As to an existing, different file never writes before the user confirms
+- [ ] Save As to a nonexistent path, or back to the file already open, never shows the overwrite prompt
+- [ ] A new trailing blank line created by Enter at the buffer's end survives a save/reload round-trip
+- [ ] A non-atomic fallback save still succeeds, but with a visible status message
+- [ ] Saving the open file after an external change always asks before overwriting it
 
 ---
 
@@ -55,7 +84,12 @@ the weight of a full IDE or the modal complexity of vim.
   the new line (auto-indent, added 2026-12-19, see `vibe/DECISIONS.md` D-011) — splitting
   exactly at the end of the indentation duplicates just that indentation, not more.
 - Backspace/Delete remove one character, merging adjacent lines at line boundaries.
-- Tab inserts spaces (not a literal tab character) up to the next multiple of 4 columns.
+- Tab inserts spaces (not a literal tab character) up to the next multiple of 4 columns
+  — unless a non-empty selection is active, in which case Tab indents every line the
+  selection touches by 4 spaces instead of deleting the selection (the selection stays
+  active, so repeated Tab presses indent further); an active but empty (zero-width)
+  selection is cleared and Tab inserts normally at the cursor (added 2026-12-19, see
+  `vibe/DECISIONS.md` D-014; closes AUDIT_REPORT.md Befund Nr. 10).
 - Arrow keys move the cursor; Up/Down clamp the column to the target line's length.
 - Ctrl+Left/Ctrl+Right jump the cursor to the previous/next word boundary on the current
   line (whitespace-delimited; does not cross line boundaries), combinable with Shift to
@@ -73,6 +107,8 @@ the weight of a full IDE or the modal complexity of vim.
 - [ ] Enter never duplicates more than the indentation actually present before the cursor
 - [ ] Ctrl+Right at end-of-line and Ctrl+Left at column 0 are no-ops, not errors
 - [ ] An out-of-range or non-numeric go-to-line input leaves the cursor exactly where it was
+- [ ] Tab on a non-empty selection indents every touched line and keeps the selection active
+- [ ] Tab on an empty (zero-width) selection clears it and inserts a normal Tab, same as no selection
 
 ---
 

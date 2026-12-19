@@ -7,8 +7,8 @@ Compressed feature map. See `vibe/SPEC.md` for full detail on each item.
 
 | # | Feature | Key entry points | Status |
 |---|---------|------------------|--------|
-| 1 | File loading and saving | `loadFile`, `saveFile`, Ctrl+S / Ctrl+W / Ctrl+X | Observed, shipped |
-| 2 | Text editing (insert/delete/split/merge/tab, auto-indent, word movement, go-to-line) | `HandleEvent`, `leadingWhitespace`, `nextWordBoundary`/`prevWordBoundary`, `promptGoto` | Observed, shipped |
+| 1 | File loading and saving (Save As overwrite + external-change confirmation, non-atomic-save notice, trailing-newline fix) | `loadFile`, `saveFile`, `performSaveAs`, `trySave`, `externallyModified`, `writeFileAtomic`, Ctrl+S / Ctrl+W / Ctrl+X | Observed, shipped |
+| 2 | Text editing (insert/delete/split/merge/tab incl. selection-indent, auto-indent, word movement, go-to-line) | `HandleEvent`, `leadingWhitespace`, `nextWordBoundary`/`prevWordBoundary`, `promptGoto` | Observed, shipped |
 | 3 | Visual selection (keyboard + mouse) | `selBounds`, `isInSelection`, `deleteSelection`, `selectedText`, `extendSel`, Ctrl+A | Observed, shipped |
 | 4 | Undo/Redo (snapshot-based) | `pushUndo`, `applyUndo`, `applyRedo`, Ctrl+Z / Ctrl+Y | Observed, shipped |
 | 5 | Search (forward, wraparound) | `searchFrom`, Ctrl+F / Ctrl+G | Observed, shipped |
