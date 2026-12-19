@@ -12,6 +12,10 @@ developer, distributed via `go install`.
 
 ## Active work
 
+✅ Auto-Einrückung, Wortbewegung, Gehe zu Zeile, buildHighlights-Speicher — fixed 2026-12-19 (4/4 ✅)
+   Quelle: AUDIT_REPORT.md Prio 4/5/6 (fehlende Funktionen) + Befund Nr. 5 (schwerwiegend bei großen Dateien)
+   → Full specs: vibe/features/2026-12-19-navigation-and-highlight-memory/
+
 ✅ Horizontales Scrollen — fixed 2026-12-19 (4/4 ✅)
    Quelle: AUDIT_REPORT.md Befund Nr. 3 (schwerwiegend)
    → Full specs: vibe/features/2026-12-19-horizontal-scroll/
@@ -70,6 +74,27 @@ Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
 ✅ reviewed, 0 P0, 2 P1 (RFX tasks above), 4 P2/P3 logged to `vibe/reviews/backlog.md`.
 
 ## What just happened
+
+✅ Vier Features/Fixes auf einmal umgesetzt (AUDIT_REPORT.md-Empfehlung, Abschnitt 4):
+1. **Auto-Einrückung bei Enter** (Prio 4): neue Zeile übernimmt die führende
+   Einrückung (Leerzeichen/Tabs) des Textes vor dem Cursor, nicht der ganzen
+   Zeile — Splitten mitten in der Einrückung dupliziert nur den Teil vor dem
+   Cursor. Neuer Helper `leadingWhitespace`.
+2. **Wortbewegung Ctrl+Left/Right** (Prio 5): neue Helper `nextWordBoundary`/
+   `prevWordBoundary` (whitespace-getrennt, zeilenlokal), in `KeyLeft`/
+   `KeyRight` per `ev.Modifiers()&tcell.ModCtrl` verdrahtet, mit Shift
+   kombinierbar für Auswahl.
+3. **Gehe zu Zeile Ctrl+L** (Prio 6): neuer `promptGoto`-Prompttyp, nur
+   Ziffern-Eingabe, Enter validiert Bereich 1..Zeilenzahl, bei ungültiger
+   Eingabe Statusmeldung statt Sprung.
+4. **buildHighlights-Speicher** (Befund Nr. 5, schwerwiegend bei großen
+   Dateien): `hlStyles` von `[][]tcell.Style` (ein Eintrag pro Rune) auf
+   `[][]styleSpan` (zusammenhängende Lauflängen pro Zeile) umgestellt; neue
+   Methode `styleAt` sucht per `sort.Search` binär statt direktem Index.
+   Verhalten unverändert, nur die Speicherform.
+
+16 neue Tests, alle 88 Tests grün, Build/`go vet` sauber. README/SPEC.md/
+SPEC_INDEX.md/CODEBASE.md aktualisiert (Testanzahl 72 → 88).
 
 ✅ Feature shipped: Horizontales Scrollen. `Draw()` hatte bisher nur `scrollY`;
 Zeichen jenseits der Terminalbreite wurden hart geclippt, ein Cursor dort

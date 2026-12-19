@@ -50,6 +50,10 @@ func keyEvent(key tcell.Key, r rune) *tcell.EventKey {
 	return tcell.NewEventKey(key, r, tcell.ModNone)
 }
 
+func keyEventMod(key tcell.Key, mod tcell.ModMask) *tcell.EventKey {
+	return tcell.NewEventKey(key, 0, mod)
+}
+
 // --- selBounds / isInSelection ---
 
 func TestSelBoundsAnchorBeforeCursor(t *testing.T) {
@@ -1333,5 +1337,219 @@ func TestDrawLineSkipsClusterStraddlingLeftEdge(t *testing.T) {
 	}
 	if got := cell(gw+1, 1); got != "x" {
 		t.Fatalf("cell(gw+1,1) = %q, want %q (first full 'x' after the skipped emoji, screenCol 1 = cellCol 2 - scrollX 1)", got, "x")
+	}
+}
+
+// --- Auto-Einrückung bei Enter ---
+
+func TestEnterCopiesLeadingWhitespaceFromEndOfLine(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "    foo")
+	e.cursorY, e.cursorX = 0, len(e.lines[0])
+	e.HandleEvent(keyEvent(tcell.KeyEnter, 0))
+	assertLines(t, e, "    foo", "    ")
+	if e.cursorY != 1 || e.cursorX != 4 {
+		t.Fatalf("cursor = (%d,%d), want (1,4)", e.cursorY, e.cursorX)
+	}
+}
+
+func TestEnterNoIndentWhenLineUnindented(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "foo")
+	e.cursorY, e.cursorX = 0, 3
+	e.HandleEvent(keyEvent(tcell.KeyEnter, 0))
+	assertLines(t, e, "foo", "")
+	if e.cursorX != 0 {
+		t.Fatalf("cursorX = %d, want 0", e.cursorX)
+	}
+}
+
+func TestEnterAtIndentBoundarySplitsCleanly(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "    bar")
+	e.cursorY, e.cursorX = 0, 4 // direkt nach der Einrückung, vor "bar"
+	e.HandleEvent(keyEvent(tcell.KeyEnter, 0))
+	assertLines(t, e, "    ", "    bar")
+	if e.cursorY != 1 || e.cursorX != 4 {
+		t.Fatalf("cursor = (%d,%d), want (1,4)", e.cursorY, e.cursorX)
+	}
+}
+
+func TestEnterMidWordKeepsIndentOnlyFromLeftPart(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "    bar")
+	e.cursorY, e.cursorX = 0, 6 // "    ba|r"
+	e.HandleEvent(keyEvent(tcell.KeyEnter, 0))
+	assertLines(t, e, "    ba", "    r")
+	if e.cursorY != 1 || e.cursorX != 4 {
+		t.Fatalf("cursor = (%d,%d), want (1,4)", e.cursorY, e.cursorX)
+	}
+}
+
+// --- Wortbewegung (Ctrl+Left/Right) ---
+
+func TestCtrlRightJumpsToNextWordStart(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "foo bar  baz")
+	e.cursorY, e.cursorX = 0, 0
+	e.HandleEvent(keyEventMod(tcell.KeyRight, tcell.ModCtrl))
+	if e.cursorX != 4 {
+		t.Fatalf("cursorX = %d, want 4 (start of \"bar\")", e.cursorX)
+	}
+	e.HandleEvent(keyEventMod(tcell.KeyRight, tcell.ModCtrl))
+	if e.cursorX != 9 {
+		t.Fatalf("cursorX = %d, want 9 (start of \"baz\", skipping the double space)", e.cursorX)
+	}
+}
+
+func TestCtrlLeftJumpsToPrevWordStart(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "foo bar  baz")
+	e.cursorY, e.cursorX = 0, 12 // Zeilenende
+	e.HandleEvent(keyEventMod(tcell.KeyLeft, tcell.ModCtrl))
+	if e.cursorX != 9 {
+		t.Fatalf("cursorX = %d, want 9 (start of \"baz\")", e.cursorX)
+	}
+	e.HandleEvent(keyEventMod(tcell.KeyLeft, tcell.ModCtrl))
+	if e.cursorX != 4 {
+		t.Fatalf("cursorX = %d, want 4 (start of \"bar\")", e.cursorX)
+	}
+	e.HandleEvent(keyEventMod(tcell.KeyLeft, tcell.ModCtrl))
+	if e.cursorX != 0 {
+		t.Fatalf("cursorX = %d, want 0 (start of \"foo\")", e.cursorX)
+	}
+}
+
+func TestCtrlRightAtEndOfLineStaysAtEnd(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "foo")
+	e.cursorY, e.cursorX = 0, 3
+	e.HandleEvent(keyEventMod(tcell.KeyRight, tcell.ModCtrl))
+	if e.cursorX != 3 {
+		t.Fatalf("cursorX = %d, want 3 (unchanged at end of line)", e.cursorX)
+	}
+}
+
+func TestCtrlShiftRightExtendsSelection(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "foo bar")
+	e.cursorY, e.cursorX = 0, 0
+	e.HandleEvent(keyEventMod(tcell.KeyRight, tcell.ModCtrl|tcell.ModShift))
+	if !e.selActive {
+		t.Fatal("selActive = false, want true after Ctrl+Shift+Right")
+	}
+	if e.cursorX != 4 {
+		t.Fatalf("cursorX = %d, want 4", e.cursorX)
+	}
+	if e.selAnchorX != 0 || e.selAnchorY != 0 {
+		t.Fatalf("selAnchor = (%d,%d), want (0,0)", e.selAnchorY, e.selAnchorX)
+	}
+}
+
+// --- Gehe zu Zeile (Ctrl+L) ---
+
+func TestGotoLineJumpsToValidLine(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "a", "b", "c", "d")
+	e.cursorY, e.cursorX = 0, 0
+	e.prompt = promptGoto
+	e.promptInput = []rune("3")
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyEnter, 0)); exit {
+		t.Fatal("HandlePrompt() = true, want false")
+	}
+	if e.cursorY != 2 {
+		t.Fatalf("cursorY = %d, want 2 (Zeile 3, 0-basiert)", e.cursorY)
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone", e.prompt)
+	}
+}
+
+func TestGotoLineOutOfRangeShowsStatusAndKeepsCursor(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "a", "b")
+	e.cursorY, e.cursorX = 1, 0
+	e.prompt = promptGoto
+	e.promptInput = []rune("99")
+
+	e.HandlePrompt(keyEvent(tcell.KeyEnter, 0))
+	if e.cursorY != 1 {
+		t.Fatalf("cursorY = %d, want unchanged 1", e.cursorY)
+	}
+	if e.statusMsg == "" {
+		t.Fatal("statusMsg is empty, want an invalid-line-number message")
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone", e.prompt)
+	}
+}
+
+func TestGotoLinePromptIgnoresNonDigitRunes(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "a", "b", "c")
+	e.prompt = promptGoto
+	e.HandlePrompt(keyEvent(tcell.KeyRune, '2'))
+	e.HandlePrompt(keyEvent(tcell.KeyRune, 'x'))
+	if string(e.promptInput) != "2" {
+		t.Fatalf("promptInput = %q, want %q (non-digit rune ignored)", e.promptInput, "2")
+	}
+}
+
+func TestGotoLineEscapeCancels(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "a", "b")
+	e.prompt = promptGoto
+	e.promptInput = []rune("2")
+	e.HandlePrompt(keyEvent(tcell.KeyEscape, 0))
+	if e.prompt != promptNone || len(e.promptInput) != 0 {
+		t.Fatalf("prompt = %v, promptInput = %q, want promptNone and empty", e.prompt, e.promptInput)
+	}
+}
+
+// --- buildHighlights: Token-Spannen statt Pro-Rune-Styles ---
+
+func TestBuildHighlightsNoFilenameLeavesPlainStyle(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "anything")
+	e.buildHighlights()
+	if got := e.styleAt(0, 3); got != tcell.StyleDefault {
+		t.Fatalf("styleAt = %v, want StyleDefault without a filename/lexer", got)
+	}
+}
+
+func TestBuildHighlightsStringLiteralStyledGreen(t *testing.T) {
+	e := newTestEditor()
+	e.filename = "test.go"
+	setLines(e, `s := "hello"`)
+	e.buildHighlights()
+	// s(0) ' '(1) :(2) =(3) ' '(4) "(5) h(6) e(7) l(8) l(9) o(10) "(11)
+	style := e.styleAt(0, 6)
+	fg, _, _ := style.Decompose()
+	if fg != tcell.ColorGreen {
+		t.Fatalf("style at string literal content = %v, want ColorGreen", fg)
+	}
+}
+
+func TestBuildHighlightsCoalescesConsecutiveSameStyleRunsIntoOneSpan(t *testing.T) {
+	e := newTestEditor()
+	e.filename = "test.go"
+	setLines(e, "// this is a long comment line")
+	e.buildHighlights()
+	if len(e.hlStyles[0]) != 1 {
+		t.Fatalf("span count = %d, want 1 (the whole line is one comment token)", len(e.hlStyles[0]))
+	}
+}
+
+func TestStyleAtOutOfRangeReturnsDefault(t *testing.T) {
+	e := newTestEditor()
+	e.filename = "test.go"
+	setLines(e, "ab")
+	e.buildHighlights()
+	if got := e.styleAt(5, 0); got != tcell.StyleDefault {
+		t.Fatalf("styleAt(out-of-range line) = %v, want StyleDefault", got)
+	}
+	if got := e.styleAt(0, 99); got != tcell.StyleDefault {
+		t.Fatalf("styleAt(out-of-range rune index) = %v, want StyleDefault", got)
 	}
 }

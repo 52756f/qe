@@ -295,3 +295,83 @@
   Befund Nr. 18); extracting it into a testable method was out of scope for this
   feature.
 - **Approved by**: human ("Ja, passt, mach den Fix mit Test")
+
+---
+## — Feature Start: Auto-Einrückung, Wortbewegung, Gehe zu Zeile, buildHighlights-Speicher — 2026-12-19
+> Folder: vibe/features/2026-12-19-navigation-and-highlight-memory/
+> Four AUDIT_REPORT.md items bundled per explicit human request ("mache alles auf
+> einmal"): Prio 4 (Auto-Einrückung), Prio 5 (Wortbewegung), Prio 6 (Gehe zu Zeile),
+> Befund Nr. 5 (buildHighlights-Speicher, schwerwiegend bei großen Dateien).
+> Tasks: TASK-001..TASK-004 | Estimated: ~2 hours
+> Drift logged below.
+---
+
+### D-011 — Feature: Auto-Einrückung, Wortbewegung, Gehe zu Zeile, buildHighlights-Speicher
+- **Date**: 2026-12-19 · **Folder**: vibe/features/2026-12-19-navigation-and-highlight-memory/
+- **What was planned**: implement all four AUDIT_REPORT.md items listed above in one
+  pass, each with its own TDD cycle, bundled into a single feature kit/commit rather
+  than four separate ones, per explicit human instruction to do them all at once.
+- **What was done**: implemented exactly as planned, four independent sub-changes:
+  1. **Auto-Einrückung (Prio 4)**: `KeyEnter` now computes `indent :=
+     leadingWhitespace(leftPart)` (the leading whitespace of the text *before* the
+     cursor, not of the whole original line) and prepends it to the new line; cursor
+     lands at `len(indent)`. Using `leftPart` rather than the full original line was
+     a deliberate design call: it's what's already a prefix of the original line, so
+     splitting exactly at the indent boundary duplicates only that indentation, never
+     more, including the edge case where the cursor sits inside the indentation
+     itself.
+  2. **Wortbewegung (Prio 5)**: `nextWordBoundary`/`prevWordBoundary` are simple
+     whitespace-vs-non-whitespace rune scans, deliberately scoped to the current
+     line only (no cross-line wrap) — matching the audit's low-effort framing and
+     the fact that plain Left/Right don't wrap across line boundaries either
+     (that's a separate, unrelated audit item, Befund Nr. 51). Wired into
+     `KeyLeft`/`KeyRight` via `ev.Modifiers()&tcell.ModCtrl`, composable with the
+     existing `ModShift` selection-extend check.
+  3. **Gehe zu Zeile (Prio 6)**: new `promptGoto` prompt kind bound to Ctrl+L.
+     `HandlePrompt`'s `KeyRune` case only accepts `'0'..'9'`, so invalid characters
+     can never even enter `promptInput` — a stricter design than `promptSaveAs`'s
+     free-text input, chosen because a line number has an obvious valid character
+     set and rejecting at input time is simpler than validating a free-text field.
+     On Enter, out-of-range or unparseable input shows a status message
+     ("Ungültige Zeilennummer") and closes the prompt without moving the cursor,
+     rather than silently doing nothing (contrast with the pre-existing
+     `promptSaveAs` empty-input no-op, AUDIT_REPORT.md Befund Nr. 44 — not fixed
+     here, out of scope, but this new prompt intentionally does not repeat that
+     silent-no-op pattern).
+  4. **buildHighlights-Speicher (Befund Nr. 5)**: `hlStyles` changed from
+     `[][]tcell.Style` (one entry per rune of the whole buffer) to `[][]styleSpan`
+     (`{start, end int; style tcell.Style}`, one entry per contiguous same-style
+     run per line). `buildHighlights` tracks one open span while walking chroma's
+     token stream and flushes it (appends to `hlStyles[row]`) only when the style
+     changes or the line ends. New method `styleAt(lineIdx, runeIdx)` replaces the
+     direct `hlStyles[lineIdx][runeIdx]` index in `drawLine` with a `sort.Search`
+     binary search over the sorted, non-overlapping spans. Chosen exactly per the
+     audit's own suggestion ("Stile als Token-Spannen (Start/Ende/Stil) pro Zeile
+     speichern statt pro Rune") rather than the audit's alternative (viewport-only
+     highlighting), because span-coalescing needed no change to what gets
+     tokenized or when — only to how the result is stored and looked up — keeping
+     the fix minimal and behavior-identical at the pixel level.
+- **Why bundled into one feature/commit**: explicit human instruction ("mache
+  alles auf einmal") after being offered the choice of which single item to do
+  next; all four are independent, low-interaction-risk changes (confirmed by
+  reading `HandleEvent`/`Draw`/`buildHighlights` fully before touching any of
+  them), so sequencing them in one pass carried no more risk than four separate
+  passes would have.
+- **Files in scope**: main.go (`leadingWhitespace`, `isWordSpace`/
+  `nextWordBoundary`/`prevWordBoundary`, `promptGoto` + its `HandlePrompt`/`Draw`
+  cases + Ctrl+L binding, `styleSpan` + `styleAt` + rewritten `buildHighlights`),
+  main_test.go (16 new tests), README.md, vibe/SPEC.md, vibe/SPEC_INDEX.md,
+  vibe/CODEBASE.md
+- **CODEBASE.md update**: Yes — section 5 (Ctrl+L/Ctrl+Y rows, Enter/Left-Right
+  rows, `promptGoto` row), section 6 (`hlStyles` type, new `styleSpan` type,
+  `promptKind` enum), section 7 (new "Highlighting memory" paragraph), section 1
+  (test count 72→88)
+- **ARCHITECTURE.md update**: No — all four follow existing patterns (prompt
+  machinery, `ev.Modifiers()` checks, pure helper functions) with no new
+  architectural pattern introduced
+- **Note**: as with D-010, no new unit test was added for `main()`'s Ctrl+L key
+  dispatch itself (only for `HandlePrompt`'s `promptGoto` branch and the pure
+  helper functions) — the same pre-existing gap, AUDIT_REPORT.md Befund Nr. 18,
+  applies; extracting `main()`'s key dispatch into testable methods remains out
+  of scope and unresolved by this feature.
+- **Approved by**: human ("mache alles auf einmal")

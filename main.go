@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +46,16 @@ var buildNumber = ""
 // maxUndoBytes begrenzt den geschätzten Speicherbedarf der Undo-Historie.
 var maxUndoBytes = 64 << 20
 
+// styleSpan beschreibt einen zusammenhängenden Rune-Bereich [start, end)
+// einer Zeile mit einheitlichem Highlighting-Stil. Spart gegenüber einem
+// Stil pro Rune Speicher, weil mehrere Zeichen desselben Tokens sich
+// einen Eintrag teilen statt je einen eigenen zu belegen.
+type styleSpan struct {
+	start int
+	end   int
+	style tcell.Style
+}
+
 type undoState struct {
 	lines   [][]rune
 	cursorX int
@@ -70,6 +82,7 @@ const (
 	promptSaveExit            // Strg+X mit ungespeichertem Inhalt
 	promptSearch              // Strg+F Suche
 	promptSaveAs              // Strg+W Speichern unter
+	promptGoto                // Strg+L Gehe zu Zeile
 )
 
 // Editor repräsentiert den Zustand unseres Texteditors
@@ -95,7 +108,7 @@ type Editor struct {
 	prompt          promptKind
 	promptInput     []rune
 	exitAfterSave   bool
-	hlStyles        [][]tcell.Style // Syntax-Highlighting-Stile pro Zeichen
+	hlStyles        [][]styleSpan // Syntax-Highlighting-Stile als Spannen pro Zeile
 	hlDirty         bool            // Highlighting muss neu berechnet werden
 	hlDebounce      time.Time       // Zeitstempel der letzten Änderung (für Debounce)
 	undoStack       []undoState
@@ -136,14 +149,13 @@ func tokenStyle(tt chroma.TokenType) tcell.Style {
 	}
 }
 
-// buildHighlights tokenisiert den gesamten Puffer und baut das Stil-Raster auf
+// buildHighlights tokenisiert den gesamten Puffer und baut pro Zeile eine
+// Liste zusammenhängender Stil-Spannen auf (Token-Spannen statt eines
+// Stils pro Rune — siehe styleSpan).
 func (e *Editor) buildHighlights() {
 	e.hlDirty = false
 
-	e.hlStyles = make([][]tcell.Style, len(e.lines))
-	for i, line := range e.lines {
-		e.hlStyles[i] = make([]tcell.Style, len(line))
-	}
+	e.hlStyles = make([][]styleSpan, len(e.lines))
 
 	if e.filename == "" {
 		return
@@ -168,20 +180,56 @@ func (e *Editor) buildHighlights() {
 	}
 
 	row, col := 0, 0
+	spanOpen := false
+	var spanStart int
+	var spanStyle tcell.Style
+
+	// flush schließt eine offene Spanne bis zur aktuellen Spalte ab.
+	flush := func() {
+		if spanOpen && col > spanStart && row < len(e.hlStyles) {
+			e.hlStyles[row] = append(e.hlStyles[row], styleSpan{spanStart, col, spanStyle})
+		}
+		spanOpen = false
+	}
+
 	for tok := iterator(); tok != chroma.EOF; tok = iterator() {
 		style := tokenStyle(tok.Type)
 		for _, ch := range tok.Value {
 			if ch == '\n' {
+				flush()
 				row++
 				col = 0
-			} else {
-				if row < len(e.hlStyles) && col < len(e.hlStyles[row]) {
-					e.hlStyles[row][col] = style
-				}
-				col++
+				continue
 			}
+			if !spanOpen {
+				spanStart = col
+				spanStyle = style
+				spanOpen = true
+			} else if style != spanStyle {
+				flush()
+				spanStart = col
+				spanStyle = style
+				spanOpen = true
+			}
+			col++
 		}
 	}
+	flush()
+}
+
+// styleAt liefert den Highlighting-Stil für ein Zeichen per binärer Suche
+// über die (nach start aufsteigend sortierten, nicht überlappenden)
+// Spannen der Zeile. Außerhalb jeder Spanne gilt der Default-Stil.
+func (e *Editor) styleAt(lineIdx, runeIdx int) tcell.Style {
+	if e.hlStyles == nil || lineIdx < 0 || lineIdx >= len(e.hlStyles) {
+		return tcell.StyleDefault
+	}
+	spans := e.hlStyles[lineIdx]
+	i := sort.Search(len(spans), func(i int) bool { return spans[i].end > runeIdx })
+	if i < len(spans) && spans[i].start <= runeIdx {
+		return spans[i].style
+	}
+	return tcell.StyleDefault
 }
 
 // saveFile schreibt den Puffer in die geöffnete Datei
@@ -947,6 +995,9 @@ func main() {
 				editor.applyUndo()
 			case tcell.KeyCtrlY:
 				editor.applyRedo()
+			case tcell.KeyCtrlL:
+				editor.prompt = promptGoto
+				editor.promptInput = nil
 			default:
 				editor.HandleEvent(ev)
 			}
@@ -1087,6 +1138,33 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 		case tcell.KeyRune:
 			e.promptInput = append(e.promptInput, ev.Rune())
 		}
+
+	case promptGoto:
+		switch ev.Key() {
+		case tcell.KeyEnter:
+			n, err := strconv.Atoi(string(e.promptInput))
+			if err == nil && n >= 1 && n <= len(e.lines) {
+				e.cursorY = n - 1
+				if e.cursorX > len(e.lines[e.cursorY]) {
+					e.cursorX = len(e.lines[e.cursorY])
+				}
+			} else {
+				e.setStatusMsg("Ungültige Zeilennummer")
+			}
+			e.promptInput = nil
+			e.prompt = promptNone
+		case tcell.KeyEscape:
+			e.promptInput = nil
+			e.prompt = promptNone
+		case tcell.KeyBackspace, tcell.KeyBackspace2:
+			if len(e.promptInput) > 0 {
+				e.promptInput = e.promptInput[:len(e.promptInput)-1]
+			}
+		case tcell.KeyRune:
+			if ev.Rune() >= '0' && ev.Rune() <= '9' {
+				e.promptInput = append(e.promptInput, ev.Rune())
+			}
+		}
 	}
 	return false
 }
@@ -1119,12 +1197,13 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		currentLine := e.lines[e.cursorY]
 		leftPart := append([]rune{}, currentLine[:e.cursorX]...)
 		rightPart := append([]rune{}, currentLine[e.cursorX:]...)
+		indent := leadingWhitespace(leftPart)
 		e.lines[e.cursorY] = leftPart
 		e.lines = append(e.lines, nil)
 		copy(e.lines[e.cursorY+2:], e.lines[e.cursorY+1:])
-		e.lines[e.cursorY+1] = rightPart
+		e.lines[e.cursorY+1] = append(indent, rightPart...)
 		e.cursorY++
-		e.cursorX = 0
+		e.cursorX = len(indent)
 		e.markChanged()
 
 	case tcell.KeyBackspace, tcell.KeyBackspace2:
@@ -1224,7 +1303,9 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		} else {
 			e.selActive = false
 		}
-		if e.cursorX > 0 {
+		if ev.Modifiers()&tcell.ModCtrl != 0 {
+			e.cursorX = prevWordBoundary(e.lines[e.cursorY], e.cursorX)
+		} else if e.cursorX > 0 {
 			e.cursorX--
 		}
 	case tcell.KeyRight:
@@ -1233,7 +1314,9 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		} else {
 			e.selActive = false
 		}
-		if e.cursorX < len(e.lines[e.cursorY]) {
+		if ev.Modifiers()&tcell.ModCtrl != 0 {
+			e.cursorX = nextWordBoundary(e.lines[e.cursorY], e.cursorX)
+		} else if e.cursorX < len(e.lines[e.cursorY]) {
 			e.cursorX++
 		}
 	case tcell.KeyUp:
@@ -1332,6 +1415,54 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 	}
 }
 
+// isWordSpace meldet, ob r als Worttrenner für die Wortbewegung gilt.
+func isWordSpace(r rune) bool {
+	return r == ' ' || r == '\t'
+}
+
+// nextWordBoundary findet die nächste Wortgrenze rechts von x in line
+// (Ctrl+Right): überspringt zunächst Leerraum, dann das folgende Wort.
+func nextWordBoundary(line []rune, x int) int {
+	n := len(line)
+	if x >= n {
+		return n
+	}
+	i := x
+	for i < n && !isWordSpace(line[i]) {
+		i++
+	}
+	for i < n && isWordSpace(line[i]) {
+		i++
+	}
+	return i
+}
+
+// prevWordBoundary findet die vorige Wortgrenze links von x in line
+// (Ctrl+Left): überspringt zunächst Leerraum, dann das vorige Wort.
+func prevWordBoundary(line []rune, x int) int {
+	if x <= 0 {
+		return 0
+	}
+	i := x
+	for i > 0 && isWordSpace(line[i-1]) {
+		i--
+	}
+	for i > 0 && !isWordSpace(line[i-1]) {
+		i--
+	}
+	return i
+}
+
+// leadingWhitespace gibt eine Kopie der führenden Leerzeichen/Tabs von line
+// zurück — Basis für die Einrückungsübernahme bei Enter (Auto-Indent).
+func leadingWhitespace(line []rune) []rune {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	return append([]rune{}, line[:i]...)
+}
+
 // graphemeCellWidth liefert die Anzeigebreite eines Graphem-Clusters.
 // Tabs werden bis zur nächsten Tab-Position erweitert.
 func graphemeCellWidth(cluster string, col int) int {
@@ -1418,10 +1549,7 @@ func (e *Editor) drawLine(lineIdx, screenY, gw, width int) {
 			if screenCol+w > textWidth {
 				break
 			}
-			style := tcell.StyleDefault
-			if e.hlStyles != nil && lineIdx < len(e.hlStyles) && runeIdx < len(e.hlStyles[lineIdx]) {
-				style = e.hlStyles[lineIdx][runeIdx]
-			}
+			style := e.styleAt(lineIdx, runeIdx)
 			if e.selActive && e.isInSelection(lineIdx, runeIdx) {
 				style = style.Reverse(true)
 			}
@@ -1489,6 +1617,8 @@ func (e *Editor) Draw() {
 		bottomMsg = " Speichern unter: " + string(e.promptInput)
 	case promptSearch:
 		bottomMsg = " Suchen: " + string(e.promptInput)
+	case promptGoto:
+		bottomMsg = " Gehe zu Zeile: " + string(e.promptInput)
 	default:
 		if e.statusMsg != "" && time.Since(e.statusMsgTime) < statusMsgDuration {
 			bottomMsg = " " + e.statusMsg + " "
@@ -1524,6 +1654,13 @@ func (e *Editor) Draw() {
 		}
 	case promptSearch:
 		cx := textCellWidth(" Suchen: " + string(e.promptInput))
+		if cx < width {
+			e.screen.ShowCursor(cx, height-1)
+		} else {
+			e.screen.HideCursor()
+		}
+	case promptGoto:
+		cx := textCellWidth(" Gehe zu Zeile: " + string(e.promptInput))
 		if cx < width {
 			e.screen.ShowCursor(cx, height-1)
 		} else {

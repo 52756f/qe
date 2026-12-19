@@ -13,7 +13,7 @@
 | Terminal I/O | github.com/gdamore/tcell/v2 | v2.13.9 |
 | Syntax highlighting | github.com/alecthomas/chroma/v2 | v2.24.1 |
 | Clipboard | github.com/f1bonacc1/glippy | v1.2.0 |
-| Testing | Go `testing` package (`main_test.go`, 72 tests) | stdlib |
+| Testing | Go `testing` package (`main_test.go`, 88 tests) | stdlib |
 
 ---
 
@@ -29,7 +29,7 @@ go build -o qe .             # explicit output name
 go build -buildvcs=false -o qe .   # build without VCS info (used for VPS deploys per README)
 
 # Test
-go test ./...                # 72 tests in main_test.go
+go test ./...                # 88 tests in main_test.go
 go test -v ./...             # verbose per-test output
 go vet .                     # static analysis, not automated
 
@@ -82,14 +82,16 @@ qe is a terminal application; its "API" is keyboard and mouse input dispatched i
 | Ctrl+G | Find next | inline in `main()`, calls `searchFrom` |
 | Ctrl+A | Select all | inline in `main()` |
 | Ctrl+Z | Undo | inline in `main()`, calls `applyUndo()` |
+| Ctrl+Y | Redo | inline in `main()`, calls `applyRedo()` |
+| Ctrl+L | Go to line | inline in `main()`, sets `promptGoto` |
 | *(all other keys)* | delegated | `HandleEvent(ev)` |
 
 ### Text editing (`HandleEvent`, `main.go:607-849`)
 | Key | Action |
 |-----|--------|
-| Enter | Split line at cursor |
+| Enter | Split line at cursor; new line inherits the leading whitespace of the current line (auto-indent) |
 | Backspace / Delete | Delete char (or selection); merges lines at boundary |
-| Left/Right/Up/Down | Move cursor; with Shift, extend selection |
+| Left/Right/Up/Down | Move cursor; with Shift, extend selection; with Ctrl, jump by word (Left/Right only), combinable with Shift |
 | Home/End | Jump to line start/end; with Shift, extend selection |
 | PgUp/PgDn | Scroll by a screen height |
 | Ctrl+C | Copy selection (or current line) to internal + system clipboard |
@@ -104,6 +106,7 @@ qe is a terminal application; its "API" is keyboard and mouse input dispatched i
 | `promptSaveExit` | J/Y = save & quit, N = quit without saving, Esc = cancel |
 | `promptSaveAs` | Enter = confirm filename & save, Esc = cancel, Backspace, printable runes |
 | `promptSearch` | Enter = search (repeats last term if input empty), Esc = cancel |
+| `promptGoto` | Enter = jump to line (digit-only input, validated 1..lineCount, invalid shows a status message), Esc = cancel |
 
 ### Mouse (`main.go:471-516`)
 | Action | Behavior |
@@ -139,7 +142,7 @@ There is no database — the "data model" is the in-memory `Editor` struct and i
 | `prompt` | `promptKind` | active modal prompt |
 | `promptInput` | `[]rune` | current prompt text input |
 | `exitAfterSave` | `bool` | whether to quit once a pending Save-As completes |
-| `hlStyles` | `[][]tcell.Style` | per-character syntax highlight styles |
+| `hlStyles` | `[][]styleSpan` | syntax highlight styles as per-line, non-overlapping run spans (not one entry per character — see D-011) |
 | `hlDirty` | `bool` | highlighting needs recompute |
 | `hlDebounce` | `time.Time` | last-change timestamp for the 100ms highlight debounce |
 | `undoStack` | `[]undoState` | snapshot history, capped at `maxUndoStates` (1000) |
@@ -155,7 +158,13 @@ There is no database — the "data model" is the in-memory `Editor` struct and i
 | `cursorX`, `cursorY` | `int` |
 
 ### `promptKind` (main.go:31-38)
-`iota` enum: `promptNone`, `promptSaveExit`, `promptSearch`, `promptSaveAs`
+`iota` enum: `promptNone`, `promptSaveExit`, `promptSearch`, `promptSaveAs`, `promptGoto`
+
+### `styleSpan` (added 2026-12-19, see D-011)
+`{start, end int; style tcell.Style}` — a contiguous rune range `[start, end)` of one
+line sharing one highlight style. `hlStyles` holds one `[]styleSpan` per line instead
+of one `tcell.Style` per rune; `styleAt(lineIdx, runeIdx)` binary-searches the sorted,
+non-overlapping spans (`sort.Search`).
 
 [Observed in: `main.go`]
 
@@ -166,6 +175,8 @@ There is no database — the "data model" is the in-memory `Editor` struct and i
 N/A — no UI component framework. `Draw()` directly writes to the `tcell.Screen` via `SetContent` calls each frame: top status bar, bottom status/prompt bar, line-number gutter, text content with highlight/selection styling, then positions the cursor. Line numbers shift as the file grows — see `calcGutterWidth`, not fixed `main.go` offsets.
 
 **Scrolling (vertical + horizontal, added 2026-12-19):** `Draw()` clamps `scrollY`/`scrollX` to keep the cursor's row/cell-column inside the visible text area, mirroring the same formula on both axes — no dedicated scroll key on either axis, pure cursor-follow. `drawLine` renders relative to `scrollX`; a grapheme cluster (wide rune, tab, combining sequence) that doesn't fully fit inside the visible window at either edge is skipped entirely rather than drawn partially. Mouse-click column mapping (`runeIndexAtCell`) adds `scrollX` to the clicked screen column.
+
+**Highlighting memory (added 2026-12-19, see D-011):** `buildHighlights` no longer allocates one `tcell.Style` per rune of the buffer. It tracks the current open run while walking chroma's token stream and only appends a `styleSpan` to `hlStyles[row]` when the style changes or the line ends — consecutive same-style runes (the common case: identifiers, string bodies, whole comment lines) share one entry. `drawLine` reads styles via `styleAt`, a `sort.Search` binary search over each line's spans. Behavior at the pixel level is unchanged; only the in-memory representation and the lookup shape differ.
 
 ---
 
@@ -299,3 +310,4 @@ no real `tcell.Screen` needed for keys that don't call `e.screen.Size()`.
 | 2026-09-05 | Generated by vibe-init — 11 files read (full read of `main.go`, `AGENTS.md`, `README.md`, `go.mod`, both `docs/superpowers` files, `.claude/settings.local.json`, `neu.txt`, `resumeclaude`) |
 | 2026-12-19 | Verified during redo feature planning — refreshed stale test count (19 → 69), added `redoStack` field and `snapshotState`/`pushUndoState`/`applyRedo` functions (section 6/8) |
 | 2026-12-19 | Horizontal scrolling feature — added `scrollX` field (section 6), new "Scrolling" entry (section 7), refreshed test count (69 → 72) |
+| 2026-12-19 | Auto-indent, Ctrl+Left/Right word movement, Ctrl+L go-to-line (`promptGoto`), and `buildHighlights` memory fix (`hlStyles` → `[][]styleSpan` + `styleAt`) — sections 5, 6, 7 updated, test count refreshed (72 → 88) |

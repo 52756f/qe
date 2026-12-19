@@ -118,6 +118,10 @@ Full detail in `vibe/ARCHITECTURE.md`.
 
 - Scrolling follows the cursor on both axes (`scrollY` and `scrollX`) — no dedicated
   scroll keys, same as vertical scrolling always worked.
+- Enter auto-indents (carries the leading whitespace before the cursor into the new
+  line); Ctrl+Left/Right move by word (line-local); Ctrl+L opens a go-to-line prompt.
+- Syntax highlighting styles are stored as per-line coalesced spans (`styleSpan`),
+  looked up via `styleAt` — not one `tcell.Style` per rune of the buffer.
 
 ---
 

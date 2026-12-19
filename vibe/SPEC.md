@@ -51,16 +51,28 @@ the weight of a full IDE or the modal complexity of vim.
 
 **What the code does:**
 - Character insertion at cursor; Enter splits the current line at the cursor into two lines.
+- Enter carries the leading whitespace (spaces/tabs) of the text before the cursor over to
+  the new line (auto-indent, added 2026-12-19, see `vibe/DECISIONS.md` D-011) — splitting
+  exactly at the end of the indentation duplicates just that indentation, not more.
 - Backspace/Delete remove one character, merging adjacent lines at line boundaries.
 - Tab inserts spaces (not a literal tab character) up to the next multiple of 4 columns.
 - Arrow keys move the cursor; Up/Down clamp the column to the target line's length.
+- Ctrl+Left/Ctrl+Right jump the cursor to the previous/next word boundary on the current
+  line (whitespace-delimited; does not cross line boundaries), combinable with Shift to
+  extend the selection (added 2026-12-19, see D-011).
 - Home/End jump to line start/end. Page Up/Down scroll by one screen height.
+- Ctrl+L opens a go-to-line prompt (`promptGoto`); digit-only input, Enter jumps to the
+  given 1-indexed line if it is within range, otherwise shows a status message and leaves
+  the cursor unchanged (added 2026-12-19, see D-011).
 - F8 deletes the entire current line.
 
 **Acceptance criteria (inferred):**
 - [ ] Tab always inserts spaces, never a `\t` byte
 - [ ] Backspace at column 0 merges the current line into the previous one
 - [ ] Delete at end-of-line merges the next line into the current one
+- [ ] Enter never duplicates more than the indentation actually present before the cursor
+- [ ] Ctrl+Right at end-of-line and Ctrl+Left at column 0 are no-ops, not errors
+- [ ] An out-of-range or non-numeric go-to-line input leaves the cursor exactly where it was
 
 ---
 
@@ -121,10 +133,17 @@ the weight of a full IDE or the modal complexity of vim.
 - The entire buffer is re-tokenized on every recompute — not incremental.
 - Recompute is debounced 100ms after the last edit (`highlightDebounce`), not immediate, to avoid re-tokenizing on every keystroke.
 - Keywords, strings, comments, numbers, function names, and builtins each get a distinct color/style.
+- Styles are stored per line as coalesced run spans (`styleSpan{start, end, style}`), not
+  one `tcell.Style` per rune — consecutive same-style runes (identifiers, string bodies,
+  whole comment lines) share one entry. `drawLine` looks a style up via `styleAt`, a binary
+  search over the sorted, non-overlapping spans (added 2026-12-19, see D-011; closes
+  AUDIT_REPORT.md Befund Nr. 5).
 
 **Acceptance criteria (inferred):**
 - [ ] A buffer with no filename never attempts highlighting
 - [ ] Highlighting recomputes at most once per 100ms window of continuous editing
+- [ ] A run of consecutive same-style runes is stored as one span, not one entry per rune
+- [ ] A position outside any span (no filename, or a rune the tokenizer didn't cover) renders with the default style, never panics
 
 ---
 

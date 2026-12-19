@@ -33,6 +33,9 @@ Use `make install PREFIX=$HOME/.local` for a user-local installation.
 - Line copy/paste (Ctrl+C / Ctrl+V), line delete (F8)
 - Undo with **Ctrl+Z**
 - Horizontal scrolling for lines longer than the terminal — follows the cursor, same as vertical scrolling
+- Auto-indent: Enter carries over the leading whitespace of the current line
+- Word movement with **Ctrl+Left / Ctrl+Right** (Shift to extend the selection)
+- Go to line with **Ctrl+L**
 - Page Up/Down, Home/End
 - Cross-platform terminal I/O via [tcell](https://github.com/gdamore/tcell)
 
@@ -48,8 +51,10 @@ Use `make install PREFIX=$HOME/.local` for a user-local installation.
 | Ctrl+Y | Redo |
 | Ctrl+F | Search |
 | Ctrl+G | Find next |
+| Ctrl+L | Go to line |
 | Ctrl+C | Copy line (or selection) |
 | Ctrl+V | Paste |
+| Ctrl+Left / Ctrl+Right | Move cursor by word |
 | Mouse drag | Select text (copied automatically on release) |
 | Right-click | Copy selection (or current line) |
 | Middle-click | Paste |

@@ -8,11 +8,11 @@ Compressed feature map. See `vibe/SPEC.md` for full detail on each item.
 | # | Feature | Key entry points | Status |
 |---|---------|------------------|--------|
 | 1 | File loading and saving | `loadFile`, `saveFile`, Ctrl+S / Ctrl+W / Ctrl+X | Observed, shipped |
-| 2 | Text editing (insert/delete/split/merge/tab) | `HandleEvent` | Observed, shipped |
+| 2 | Text editing (insert/delete/split/merge/tab, auto-indent, word movement, go-to-line) | `HandleEvent`, `leadingWhitespace`, `nextWordBoundary`/`prevWordBoundary`, `promptGoto` | Observed, shipped |
 | 3 | Visual selection (keyboard + mouse) | `selBounds`, `isInSelection`, `deleteSelection`, `selectedText`, `extendSel`, Ctrl+A | Observed, shipped |
 | 4 | Undo/Redo (snapshot-based) | `pushUndo`, `applyUndo`, `applyRedo`, Ctrl+Z / Ctrl+Y | Observed, shipped |
 | 5 | Search (forward, wraparound) | `searchFrom`, Ctrl+F / Ctrl+G | Observed, shipped |
-| 6 | Syntax highlighting (debounced) | `tokenStyle`, `buildHighlights` | Observed, shipped |
+| 6 | Syntax highlighting (debounced, span-based styles) | `tokenStyle`, `buildHighlights`, `styleAt` | Observed, shipped |
 | 7 | Clipboard integration (OS + internal) | `writeClipboard`, `readClipboard`, Ctrl+C / Ctrl+V | Observed, shipped — ⚠️ CLAUDE.md doc mismatch, see SPEC.md |
 | 8 | Line numbers + scrolling (vertical and horizontal) | `calcGutterWidth`, `Draw`, `drawLine` | Observed, shipped |
 
