@@ -1,8 +1,8 @@
 {
   "version": 2,
   "created": "2026-09-05T11:32:06Z",
-  "last_updated": "2026-12-19T00:00:00Z",
-  "update_count": 2,
+  "last_updated": "2026-12-19T01:00:00Z",
+  "update_count": 3,
   "mode": "build",
   "nodes_planned": 0,
   "nodes_built": 1,
@@ -15,7 +15,10 @@
   "files_updated_this_run": [
     "main.go",
     "main_test.go",
-    "README.md"
+    "README.md",
+    "vibe/SPEC.md",
+    "vibe/SPEC_INDEX.md",
+    "vibe/CODEBASE.md"
   ],
-  "note": "Incremental updates for D-007 (UTF-8 load validation) and D-008 (mouse wheel scroll) \u2014 both fit existing concepts (file-loading-saving, line-numbers-scrolling), no new nodes or edges needed."
+  "note": "Incremental update for D-009 (redo feature) \u2014 fits existing undo concept, no new nodes/edges needed."
 }

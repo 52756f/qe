@@ -12,6 +12,10 @@ developer, distributed via `go install`.
 
 ## Active work
 
+✅ Redo (Ctrl+Y) — fixed 2026-12-19 (4/4 ✅)
+   Quelle: AUDIT_REPORT.md Befund Nr. 4 (schwerwiegend) / Top-1 fehlende Funktion
+   → Full specs: vibe/features/2026-12-19-redo/
+
 ✅ Mausrad-Scrollen fehlt — fixed 2026-12-19 (4/4 ✅)
    Quelle: AUDIT_REPORT.md Befund Nr. 2 (schwerwiegend) / Top-2 fehlende Funktion
 
@@ -62,6 +66,15 @@ Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
 ✅ reviewed, 0 P0, 2 P1 (RFX tasks above), 4 P2/P3 logged to `vibe/reviews/backlog.md`.
 
 ## What just happened
+
+✅ Feature shipped: Redo (Ctrl+Y). Undo hatte bisher nur einen einzigen Stack —
+`applyUndo` verwarf den gepoppten Zustand endgültig (AUDIT_REPORT.md, Befund
+Nr. 4). Neuer `redoStack`; `applyUndo` sichert den aktuellen Zustand dort,
+bevor er überschrieben wird, `applyRedo` schiebt ihn unter Einhaltung des
+bestehenden Undo-Caps zurück. Jeder neue Edit leert den Redo-Stack. 5 neue
+Tests, alle 69 Tests grün, Build/`go vet` sauber. README/SPEC.md/
+SPEC_INDEX.md/CODEBASE.md aktualisiert (inkl. der seit September veralteten
+Testanzahl, 19 → 69).
 
 ✅ Bug fixed: Mausrad hatte keinerlei Wirkung — die Mouse-Dispatch-Kette in
 `main()` kannte nur `Button1`/`2`/`3`, `tcell.WheelUp`/`WheelDown` fielen

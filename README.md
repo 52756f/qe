@@ -44,6 +44,7 @@ Use `make install PREFIX=$HOME/.local` for a user-local installation.
 | Ctrl+W | Save as |
 | Ctrl+X | Quit |
 | Ctrl+Z | Undo |
+| Ctrl+Y | Redo |
 | Ctrl+F | Search |
 | Ctrl+G | Find next |
 | Ctrl+C | Copy line (or selection) |

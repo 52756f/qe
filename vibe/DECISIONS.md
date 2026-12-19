@@ -226,3 +226,35 @@
   new to document (per BUG_PLAN.md §9)
 - **Deviations from BUG_PLAN.md**: none
 - **Approved by**: human ("Ja, passt, mach den Fix mit Test")
+
+---
+## — Feature Start: Redo — 2026-12-19
+> Folder: vibe/features/2026-12-19-redo/
+> Ctrl+Y redo, mirroring the existing Ctrl+Z undo stack.
+> Tasks: TASK-001..TASK-004 | Estimated: ~2 hours
+> Drift logged below.
+---
+
+### D-009 — Feature: Redo (Ctrl+Y)
+- **Date**: 2026-12-19 · **Folder**: vibe/features/2026-12-19-redo/
+- **What was planned**: add a parallel `redoStack`; `applyUndo` pushes the state it's
+  about to discard there instead (FEATURE_PLAN.md).
+- **What was done**: on reflection during planning, pushing the *popped* (old) state
+  onto `redoStack` would be semantically wrong — what belongs there is the *current*
+  (pre-undo) state, so redo can return to it. Implemented that way instead. Also
+  split `pushUndo` into `snapshotState` (deep copy) + `pushUndoState` (cap/budget
+  enforcement) so `applyRedo` can reuse the cap logic without re-triggering
+  `pushUndo`'s redo-clearing side effect (which would otherwise wipe the very redo
+  stack a redo is about to pop from, breaking multi-step redo).
+- **Why**: correctness — the audit's one-line suggestion ("push the popped state")
+  doesn't actually implement working redo; verified by reasoning through the exact
+  state transitions before writing any test, and confirmed by
+  `TestRedoMultiLevelRoundTrip` passing.
+- **Files in scope**: main.go (new `redoStack` field, `snapshotState`,
+  `pushUndoState`, updated `pushUndo`/`applyUndo`, new `applyRedo`, `KeyCtrlY`
+  dispatch), main_test.go (5 new tests), README.md, vibe/SPEC.md, vibe/SPEC_INDEX.md,
+  vibe/CODEBASE.md
+- **CODEBASE.md update**: Yes — section 1 (test count 19→69, stale since September),
+  section 6 (`redoStack` field), section 8 (Undo/Redo function list)
+- **ARCHITECTURE.md update**: No — follows existing patterns exactly
+- **Approved by**: human ("Ja, passt, mach den Fix mit Test")

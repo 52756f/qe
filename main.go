@@ -98,6 +98,7 @@ type Editor struct {
 	hlDirty         bool            // Highlighting muss neu berechnet werden
 	hlDebounce      time.Time       // Zeitstempel der letzten Änderung (für Debounce)
 	undoStack       []undoState
+	redoStack       []undoState // Zustände, die durch Undo verworfen werden könnten; bei jedem neuen Edit geleert
 	undoBytes       int       // geschätzter Speicherbedarf der Undo-Historie
 	savedHash       uint64    // Hash des zuletzt gespeicherten Puffers
 	savedSet        bool      // savedHash wurde bereits gesetzt
@@ -327,12 +328,20 @@ func (e *Editor) scheduleRedraw(delay time.Duration) {
 	})
 }
 
-func (e *Editor) pushUndo() {
+// snapshotState erstellt eine Tiefenkopie des aktuellen Puffers samt Cursor.
+func (e *Editor) snapshotState() undoState {
 	cp := make([][]rune, len(e.lines))
 	for i, line := range e.lines {
 		cp[i] = append([]rune{}, line...)
 	}
-	state := undoState{lines: cp, cursorX: e.cursorX, cursorY: e.cursorY}
+	return undoState{lines: cp, cursorX: e.cursorX, cursorY: e.cursorY}
+}
+
+// pushUndoState legt einen fertigen Snapshot auf den Undo-Stack, unter
+// Einhaltung von Cap/Budget — ohne den Redo-Stack anzufassen. Baustein für
+// pushUndo (neuer Edit) und applyRedo (Redo schiebt den Vor-Redo-Zustand
+// zurück auf den Undo-Stack, darf den Redo-Stack dabei aber nicht leeren).
+func (e *Editor) pushUndoState(state undoState) {
 	size := undoStateSize(state)
 	if len(e.undoStack) >= maxUndoStates {
 		e.dropOldestUndo()
@@ -342,6 +351,12 @@ func (e *Editor) pushUndo() {
 	for e.undoBytes > maxUndoBytes && len(e.undoStack) > 1 {
 		e.dropOldestUndo()
 	}
+}
+
+func (e *Editor) pushUndo() {
+	e.pushUndoState(e.snapshotState())
+	// Jeder neue Edit macht die bisherige Redo-Historie ungültig.
+	e.redoStack = nil
 }
 
 // undoStateSize schätzt den Speicherbedarf eines Undo-Snapshots.
@@ -368,12 +383,37 @@ func (e *Editor) applyUndo() {
 	if len(e.undoStack) == 0 {
 		return
 	}
+	// Aktuellen Zustand für ein späteres Redo sichern, bevor er überschrieben wird.
+	e.redoStack = append(e.redoStack, e.snapshotState())
 	s := e.undoStack[len(e.undoStack)-1]
 	e.undoStack = e.undoStack[:len(e.undoStack)-1]
 	e.undoBytes -= undoStateSize(s)
 	if e.undoBytes < 0 {
 		e.undoBytes = 0
 	}
+	e.lines = s.lines
+	e.cursorX = s.cursorX
+	e.cursorY = s.cursorY
+	e.markChanged()
+	if e.savedSet {
+		e.dirty = e.bufferHash() != e.savedHash
+	} else {
+		e.dirty = !e.bufferEmpty()
+	}
+	e.selActive = false
+	e.lastWasRune = false
+}
+
+// applyRedo macht ein applyUndo rückgängig, sofern noch ein Redo-Zustand
+// vorliegt. Schiebt den aktuellen (Vor-Redo-)Zustand unter Einhaltung des
+// Undo-Caps zurück auf den Undo-Stack, ohne dabei den Redo-Stack zu leeren.
+func (e *Editor) applyRedo() {
+	if len(e.redoStack) == 0 {
+		return
+	}
+	e.pushUndoState(e.snapshotState())
+	s := e.redoStack[len(e.redoStack)-1]
+	e.redoStack = e.redoStack[:len(e.redoStack)-1]
 	e.lines = s.lines
 	e.cursorX = s.cursorX
 	e.cursorY = s.cursorY
@@ -904,6 +944,8 @@ func main() {
 				editor.cursorX = len(editor.lines[editor.cursorY])
 			case tcell.KeyCtrlZ:
 				editor.applyUndo()
+			case tcell.KeyCtrlY:
+				editor.applyRedo()
 			default:
 				editor.HandleEvent(ev)
 			}

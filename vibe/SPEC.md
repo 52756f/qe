@@ -89,11 +89,12 @@ the weight of a full IDE or the modal complexity of vim.
 - Ctrl+Z pops the most recent snapshot off `undoStack` and restores `lines`/cursor position.
 - Every destructive edit pushes a snapshot first, except consecutive rune insertions, which share one snapshot (tracked via `lastWasRune`).
 - The undo stack is capped at 1000 states; the oldest is dropped once the cap is hit.
-- There is no redo.
+- Ctrl+Y redoes the most recently undone change (added 2026-12-19, see `vibe/DECISIONS.md` D-009). `applyUndo` pushes the current state onto `redoStack` before restoring; `applyRedo` pushes it back onto `undoStack` (respecting the same cap) before restoring from `redoStack`. Any new edit (`pushUndo`) clears `redoStack`.
 
 **Acceptance criteria (inferred):**
 - [ ] Typing a run of characters and pressing Ctrl+Z once undoes the entire run, not one character
 - [ ] Undo stack never exceeds 1000 entries
+- [ ] Ctrl+Y after Ctrl+Z restores exactly the pre-undo state; a new edit after an undo clears redo
 
 ---
 

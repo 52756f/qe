@@ -10,10 +10,10 @@ Compressed feature map. See `vibe/SPEC.md` for full detail on each item.
 | 1 | File loading and saving | `loadFile`, `saveFile`, Ctrl+S / Ctrl+W / Ctrl+X | Observed, shipped |
 | 2 | Text editing (insert/delete/split/merge/tab) | `HandleEvent` | Observed, shipped |
 | 3 | Visual selection (keyboard + mouse) | `selBounds`, `isInSelection`, `deleteSelection`, `selectedText`, `extendSel`, Ctrl+A | Observed, shipped |
-| 4 | Undo (snapshot-based, no redo) | `pushUndo`, `applyUndo`, Ctrl+Z | Observed, shipped |
+| 4 | Undo/Redo (snapshot-based) | `pushUndo`, `applyUndo`, `applyRedo`, Ctrl+Z / Ctrl+Y | Observed, shipped |
 | 5 | Search (forward, wraparound) | `searchFrom`, Ctrl+F / Ctrl+G | Observed, shipped |
 | 6 | Syntax highlighting (debounced) | `tokenStyle`, `buildHighlights` | Observed, shipped |
 | 7 | Clipboard integration (OS + internal) | `writeClipboard`, `readClipboard`, Ctrl+C / Ctrl+V | Observed, shipped — ⚠️ CLAUDE.md doc mismatch, see SPEC.md |
 | 8 | Line numbers + vertical scrolling | `calcGutterWidth`, `Draw` | Observed, shipped |
 
-**Not implemented (observed absences):** redo, horizontal scrolling, multi-file/tabs, regex search, config file, plugins.
+**Not implemented (observed absences):** horizontal scrolling, multi-file/tabs, regex search, config file, plugins.

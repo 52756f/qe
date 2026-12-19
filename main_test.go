@@ -917,6 +917,91 @@ func TestUndoBackToSavedContentClearsDirty(t *testing.T) {
 	}
 }
 
+// --- applyRedo ---
+
+func TestRedoRestoresUndoneState(t *testing.T) {
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRight, 0)) // bricht die Rune-Undo-Gruppierung auf
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	e.applyUndo()
+	assertLines(t, e, "a")
+
+	e.applyRedo()
+	assertLines(t, e, "ab")
+	if e.cursorX != 2 {
+		t.Fatalf("cursorX = %d after redo, want 2 (end of \"ab\")", e.cursorX)
+	}
+}
+
+func TestRedoIsNoopWithNothingToRedo(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "hello")
+	e.applyRedo() // nichts wurde rückgängig gemacht
+	assertLines(t, e, "hello")
+}
+
+func TestRedoMultiLevelRoundTrip(t *testing.T) {
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRight, 0)) // bricht die Rune-Undo-Gruppierung auf
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	e.HandleEvent(keyEvent(tcell.KeyRight, 0))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'c'))
+
+	e.applyUndo()
+	e.applyUndo()
+	assertLines(t, e, "a")
+
+	e.applyRedo()
+	assertLines(t, e, "ab")
+	e.applyRedo()
+	assertLines(t, e, "abc")
+
+	// Und wieder zurück.
+	e.applyUndo()
+	e.applyUndo()
+	e.applyUndo()
+	assertLines(t, e, "")
+}
+
+func TestNewEditClearsRedoStack(t *testing.T) {
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRight, 0)) // bricht die Rune-Undo-Gruppierung auf
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	e.applyUndo()
+	if len(e.redoStack) == 0 {
+		t.Fatal("redoStack is empty after applyUndo(), want a saved state to redo")
+	}
+
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'x')) // neuer Edit — muss redoStack leeren
+	if len(e.redoStack) != 0 {
+		t.Fatalf("redoStack has %d entries after a new edit, want 0 (redo history invalidated)", len(e.redoStack))
+	}
+	assertLines(t, e, "ax")
+
+	e.applyRedo() // no-op, nichts mehr zum Redo
+	assertLines(t, e, "ax")
+}
+
+func TestRedoRespectsUndoStackCap(t *testing.T) {
+	e := newTestEditor()
+	for i := 0; i < maxUndoStates; i++ {
+		e.pushUndo()
+	}
+	if len(e.undoStack) != maxUndoStates {
+		t.Fatalf("undoStack has %d entries after filling to the cap, want %d", len(e.undoStack), maxUndoStates)
+	}
+	// Simuliert: ein Undo liegt bereits vor, während undoStack schon am Limit ist.
+	e.redoStack = append(e.redoStack, e.snapshotState())
+
+	e.applyRedo() // pushUndoState muss beim Cap die älteste Undo-Historie verwerfen
+	if len(e.undoStack) > maxUndoStates {
+		t.Fatalf("undoStack has %d entries after redo, want <= %d (cap)", len(e.undoStack), maxUndoStates)
+	}
+}
+
 func TestF8DeletesSelection(t *testing.T) {
 	e := newTestEditor()
 	setLines(e, "abc", "def")
