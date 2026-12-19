@@ -258,3 +258,40 @@
   section 6 (`redoStack` field), section 8 (Undo/Redo function list)
 - **ARCHITECTURE.md update**: No — follows existing patterns exactly
 - **Approved by**: human ("Ja, passt, mach den Fix mit Test")
+
+---
+## — Feature Start: Horizontales Scrollen — 2026-12-19
+> Folder: vibe/features/2026-12-19-horizontal-scroll/
+> scrollX, following the cursor exactly the way scrollY already does.
+> Tasks: TASK-001..TASK-004 | Estimated: ~1.5 hours
+> Drift logged below.
+---
+
+### D-010 — Feature: Horizontales Scrollen
+- **Date**: 2026-12-19 · **Folder**: vibe/features/2026-12-19-horizontal-scroll/
+- **What was planned**: new `scrollX`, `Draw()` clamps it symmetrically to `scrollY`,
+  `drawLine` and the mouse click handler rendered/mapped relative to it
+  (FEATURE_PLAN.md).
+- **What was done**: implemented exactly as planned. One design call made during
+  implementation: a grapheme cluster (wide rune, tab, combining sequence) that
+  straddles the left scroll edge is skipped entirely rather than partially drawn —
+  this generalizes the "whole cluster or nothing" rule `drawLine` already applied at
+  the right edge, applied now to the left edge too, kept symmetric rather than adding
+  a different rule for each edge.
+- **Why**: consistency and simplicity — partial-cluster rendering at the left edge
+  would need sub-cell drawing logic that doesn't exist anywhere else in the codebase,
+  for a niche edge case (a wide glyph exactly at the scroll boundary).
+- **Files in scope**: main.go (new `scrollX` field, horizontal clamp in `Draw`,
+  `drawLine` rewritten relative to `scrollX`, mouse click `+scrollX`), main_test.go
+  (3 new tests), README.md, vibe/SPEC.md, vibe/SPEC_INDEX.md, vibe/CODEBASE.md,
+  CLAUDE.md
+- **CODEBASE.md update**: Yes — section 6 (`scrollX` field), section 7 (new
+  "Scrolling" entry), section 1 (test count 69→72)
+- **ARCHITECTURE.md update**: No — mirrors the existing `scrollY` cursor-follow
+  pattern exactly, no new pattern introduced
+- **Note**: the mouse-click `+scrollX` fix (main.go, inside `main()`'s `Button1`
+  branch) has no dedicated unit test — main()'s mouse dispatch is not unit-tested
+  anywhere in the codebase today (a separate, pre-existing gap, AUDIT_REPORT.md
+  Befund Nr. 18); extracting it into a testable method was out of scope for this
+  feature.
+- **Approved by**: human ("Ja, passt, mach den Fix mit Test")

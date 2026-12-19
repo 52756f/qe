@@ -116,8 +116,8 @@ Full detail in `vibe/ARCHITECTURE.md`.
 
 ## Notes
 
-- Scrolling is vertical only — horizontal scrolling is not implemented; content beyond
-  terminal width is clipped.
+- Scrolling follows the cursor on both axes (`scrollY` and `scrollX`) — no dedicated
+  scroll keys, same as vertical scrolling always worked.
 
 ---
 

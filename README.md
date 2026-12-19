@@ -32,6 +32,7 @@ Use `make install PREFIX=$HOME/.local` for a user-local installation.
 - Save with **Ctrl+S**, save as with **Ctrl+W**, quit with **Ctrl+X**
 - Line copy/paste (Ctrl+C / Ctrl+V), line delete (F8)
 - Undo with **Ctrl+Z**
+- Horizontal scrolling for lines longer than the terminal — follows the cursor, same as vertical scrolling
 - Page Up/Down, Home/End
 - Cross-platform terminal I/O via [tcell](https://github.com/gdamore/tcell)
 

@@ -12,6 +12,10 @@ developer, distributed via `go install`.
 
 ## Active work
 
+✅ Horizontales Scrollen — fixed 2026-12-19 (4/4 ✅)
+   Quelle: AUDIT_REPORT.md Befund Nr. 3 (schwerwiegend)
+   → Full specs: vibe/features/2026-12-19-horizontal-scroll/
+
 ✅ Redo (Ctrl+Y) — fixed 2026-12-19 (4/4 ✅)
    Quelle: AUDIT_REPORT.md Befund Nr. 4 (schwerwiegend) / Top-1 fehlende Funktion
    → Full specs: vibe/features/2026-12-19-redo/
@@ -66,6 +70,16 @@ Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
 ✅ reviewed, 0 P0, 2 P1 (RFX tasks above), 4 P2/P3 logged to `vibe/reviews/backlog.md`.
 
 ## What just happened
+
+✅ Feature shipped: Horizontales Scrollen. `Draw()` hatte bisher nur `scrollY`;
+Zeichen jenseits der Terminalbreite wurden hart geclippt, ein Cursor dort
+wurde nur per `HideCursor()` unsichtbar (AUDIT_REPORT.md, Befund Nr. 3). Neues
+`scrollX`, folgt dem Cursor exakt wie `scrollY` — kein eigener Scroll-Key.
+`drawLine` zeichnet relativ zu `scrollX`; ein Grapheme-Cluster, das an einem
+Rand nicht ganz reinpasst, wird komplett übersprungen statt halb gezeichnet
+(gleiche Regel wie bisher schon am rechten Rand, jetzt auch links). Mausklick-
+Mapping um `scrollX` ergänzt. 3 neue Tests, alle 72 Tests grün, Build/`go vet`
+sauber. README/SPEC.md/SPEC_INDEX.md/CODEBASE.md/CLAUDE.md aktualisiert.
 
 ✅ Feature shipped: Redo (Ctrl+Y). Undo hatte bisher nur einen einzigen Stack —
 `applyUndo` verwarf den gepoppten Zustand endgültig (AUDIT_REPORT.md, Befund

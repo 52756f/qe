@@ -157,11 +157,14 @@ incorrectly concluded OSC 52 wasn't implemented at all.
 **What the code does:**
 - A left gutter shows 1-indexed line numbers, sized to fit the largest line number plus one space.
 - Vertical scrolling keeps the cursor within the visible text area, adjusting `scrollY` only when the cursor would otherwise move off-screen.
-- Horizontal scrolling is not implemented — characters beyond the terminal width are clipped (confirmed in `CLAUDE.md` notes).
+- Horizontal scrolling works the same way via `scrollX` — no dedicated scroll key, the
+  view follows the cursor's cell column exactly as `scrollY` follows its row. A
+  grapheme cluster that doesn't fully fit at either visible edge is skipped entirely
+  rather than drawn partially. See `vibe/DECISIONS.md` D-010.
 
 **Acceptance criteria (inferred):**
 - [ ] The gutter width grows as the file grows past 9, 99, 999... lines
-- [ ] The cursor is always visible within the text area after any cursor-moving action
+- [ ] The cursor is always visible within the text area after any cursor-moving action, on both axes
 
 ---
 
@@ -196,8 +199,10 @@ No other external services. No network access at all.
 ## Out of scope
 
 > Not determined during init — scope boundaries unknown without original requirements.
-> Observed absences that may be intentional or may be gaps: no redo, no multi-file/tab
-> support, no horizontal scrolling, no regex search, no config file, no plugins.
+> Observed absences that may be intentional or may be gaps: no multi-file/tab
+> support, no regex search, no config file, no plugins. (Redo and horizontal
+> scrolling were in this list at init time; both are now implemented — see
+> `vibe/DECISIONS.md` D-009 and D-010.)
 > Update this section as the team clarifies what is and isn't in scope.
 
 ---

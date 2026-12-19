@@ -1274,3 +1274,64 @@ func makeNumberedLines(n int) []string {
 	}
 	return lines
 }
+
+// --- horizontales Scrollen ---
+
+func TestDrawScrollsHorizontallyPastRightEdge(t *testing.T) {
+	e, screen, gw := newSimEditor(t, strings.Repeat("x", 50))
+	e.cursorX = 49 // Zeilenende, weit jenseits der Bildschirmbreite
+	e.Draw()
+	screen.Show()
+
+	width, _ := screen.Size()
+	textWidth := width - gw
+	wantScrollX := 49 - textWidth + 1
+	if e.scrollX != wantScrollX {
+		t.Fatalf("scrollX = %d, want %d", e.scrollX, wantScrollX)
+	}
+	cx, cy, visible := screen.GetCursor()
+	if !visible || cy != 1 || cx != width-1 {
+		t.Fatalf("cursor = (%d,%d,%v), want (%d,1,true)", cx, cy, visible, width-1)
+	}
+	cells, w, _ := screen.GetContents()
+	cell := func(x, y int) string { return string(cells[y*w+x].Runes) }
+	if got := cell(gw, 1); got != "x" {
+		t.Fatalf("leftmost visible cell = %q, want %q (scrolled view still shows the line's own chars)", got, "x")
+	}
+}
+
+func TestDrawScrollsBackLeftWhenCursorMovesLeft(t *testing.T) {
+	e, screen, gw := newSimEditor(t, strings.Repeat("x", 50))
+	e.cursorX = 49
+	e.Draw() // scrollX wird > 0
+	if e.scrollX == 0 {
+		t.Fatal("scrollX = 0 after moving the cursor to the end of a long line, want > 0")
+	}
+
+	e.cursorX = 0
+	e.Draw()
+	screen.Show()
+	if e.scrollX != 0 {
+		t.Fatalf("scrollX = %d after moving the cursor back to column 0, want 0", e.scrollX)
+	}
+	cx, _, visible := screen.GetCursor()
+	if !visible || cx != gw {
+		t.Fatalf("cursor x = %d (visible=%v), want %d", cx, visible, gw)
+	}
+}
+
+func TestDrawLineSkipsClusterStraddlingLeftEdge(t *testing.T) {
+	e, screen, gw := newSimEditor(t, "😀"+strings.Repeat("x", 5))
+	e.scrollX = 1 // mitten im Emoji (Breite 2) — das Cluster darf nicht halb erscheinen
+	e.drawLine(0, 1, gw, 40)
+	screen.Show()
+
+	cells, w, _ := screen.GetContents()
+	cell := func(x, y int) string { return string(cells[y*w+x].Runes) }
+	if got := cell(gw, 1); got == "😀" {
+		t.Fatalf("cell(gw,1) = %q, want the emoji NOT to appear at all (straddles the left scroll edge)", got)
+	}
+	if got := cell(gw+1, 1); got != "x" {
+		t.Fatalf("cell(gw+1,1) = %q, want %q (first full 'x' after the skipped emoji, screenCol 1 = cellCol 2 - scrollX 1)", got, "x")
+	}
+}

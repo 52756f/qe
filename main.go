@@ -79,6 +79,7 @@ type Editor struct {
 	cursorX         int      // Aktuelle Cursor-Spalte
 	cursorY         int      // Aktuelle Cursor-Zeile
 	scrollY         int      // Erste sichtbare Zeile (vertikales Scrollen)
+	scrollX         int      // Erste sichtbare Bildschirmspalte (horizontales Scrollen)
 	filename        string   // Geöffnete Datei (leer wenn keine)
 	dirty           bool     // Ungespeicherte Änderungen vorhanden
 	hadFinalNewline bool     // Datei endete mit Zeilenumbruch
@@ -960,7 +961,7 @@ func main() {
 					if y >= len(editor.lines) {
 						y = len(editor.lines) - 1
 					}
-					x := runeIndexAtCell(editor.lines[y], col-gw)
+					x := runeIndexAtCell(editor.lines[y], col-gw+editor.scrollX)
 					if ev.Modifiers()&tcell.ModShift != 0 {
 						// Shift+Klick: Auswahl vom Cursor zum Klickpunkt aufspannen
 						if !editor.selActive {
@@ -1405,26 +1406,32 @@ func textCellWidth(s string) int {
 // Graphem-Clustern, doppelbreiten Zeichen und Tab-Erweiterung.
 func (e *Editor) drawLine(lineIdx, screenY, gw, width int) {
 	cellCol, runeIdx := 0, 0
+	textWidth := width - gw
 	g := uniseg.NewGraphemes(string(e.lines[lineIdx]))
-	for g.Next() && gw+cellCol < width {
+	for g.Next() {
 		cluster := g.Str()
 		w := graphemeCellWidth(cluster, cellCol)
-		if cellCol+w > width-gw {
-			break
-		}
-		style := tcell.StyleDefault
-		if e.hlStyles != nil && lineIdx < len(e.hlStyles) && runeIdx < len(e.hlStyles[lineIdx]) {
-			style = e.hlStyles[lineIdx][runeIdx]
-		}
-		if e.selActive && e.isInSelection(lineIdx, runeIdx) {
-			style = style.Reverse(true)
-		}
-		if cluster == "\t" {
-			for i := 0; i < w; i++ {
-				e.screen.SetContent(gw+cellCol+i, screenY, ' ', nil, style)
+		screenCol := cellCol - e.scrollX
+		// Ein Cluster, das den linken oder rechten Scrollrand nicht komplett
+		// im sichtbaren Bereich hat, wird ganz übersprungen statt halb gezeichnet.
+		if screenCol >= 0 {
+			if screenCol+w > textWidth {
+				break
 			}
-		} else {
-			e.screen.Put(gw+cellCol, screenY, cluster, style)
+			style := tcell.StyleDefault
+			if e.hlStyles != nil && lineIdx < len(e.hlStyles) && runeIdx < len(e.hlStyles[lineIdx]) {
+				style = e.hlStyles[lineIdx][runeIdx]
+			}
+			if e.selActive && e.isInSelection(lineIdx, runeIdx) {
+				style = style.Reverse(true)
+			}
+			if cluster == "\t" {
+				for i := 0; i < w; i++ {
+					e.screen.SetContent(gw+screenCol+i, screenY, ' ', nil, style)
+				}
+			} else {
+				e.screen.Put(gw+screenCol, screenY, cluster, style)
+			}
 		}
 		cellCol += w
 		runeIdx += utf8.RuneCountInString(cluster)
@@ -1440,13 +1447,24 @@ func (e *Editor) Draw() {
 	e.screen.Clear()
 	width, height := e.screen.Size()
 	textHeight := height - statusBars
+	gw := calcGutterWidth(len(e.lines))
+	textWidth := width - gw
 
-	// Scrollposition anpassen
+	// Scrollposition anpassen (vertikal)
 	if e.cursorY < e.scrollY {
 		e.scrollY = e.cursorY
 	}
 	if e.cursorY >= e.scrollY+textHeight {
 		e.scrollY = e.cursorY - textHeight + 1
+	}
+
+	// Scrollposition anpassen (horizontal) — folgt dem Cursor genauso wie scrollY
+	cursorCol := cellColumnAt(e.lines[e.cursorY], e.cursorX)
+	if cursorCol < e.scrollX {
+		e.scrollX = cursorCol
+	}
+	if cursorCol >= e.scrollX+textWidth {
+		e.scrollX = cursorCol - textWidth + 1
 	}
 
 	barStyle := tcell.StyleDefault.Reverse(true)
@@ -1481,7 +1499,6 @@ func (e *Editor) Draw() {
 	drawBar(e.screen, height-1, width, bottomMsg, barStyle)
 
 	// Textinhalt zeichnen
-	gw := calcGutterWidth(len(e.lines))
 	gutterStyle := tcell.StyleDefault.Foreground(tcell.ColorGray)
 	for i := 0; i < textHeight; i++ {
 		lineIdx := e.scrollY + i
@@ -1513,9 +1530,9 @@ func (e *Editor) Draw() {
 			e.screen.HideCursor()
 		}
 	default:
-		cx := gw + cellColumnAt(e.lines[e.cursorY], e.cursorX)
+		cx := gw + cursorCol - e.scrollX
 		screenCursorY := e.cursorY - e.scrollY + 1
-		if cx < width && screenCursorY >= 1 && screenCursorY <= textHeight {
+		if cx >= gw && cx < width && screenCursorY >= 1 && screenCursorY <= textHeight {
 			e.screen.ShowCursor(cx, screenCursorY)
 		} else {
 			e.screen.HideCursor()
