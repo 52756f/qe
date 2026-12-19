@@ -41,6 +41,7 @@ Use `make install PREFIX=$HOME/.local` for a user-local installation.
 - Tab on an active selection indents every touched line instead of deleting the selection
 - Pressing Enter at the very end of the buffer and saving correctly preserves the new trailing blank line on reload
 - A non-atomic save (read-only directory) shows a status message instead of saving silently
+- Pasting from the system clipboard (Ctrl+V, middle-click) no longer freezes the editor while reading it — the read runs in the background
 - Page Up/Down, Home/End
 - Cross-platform terminal I/O via [tcell](https://github.com/gdamore/tcell)
 

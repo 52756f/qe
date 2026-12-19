@@ -13,7 +13,7 @@
 | Terminal I/O | github.com/gdamore/tcell/v2 | v2.13.9 |
 | Syntax highlighting | github.com/alecthomas/chroma/v2 | v2.24.1 |
 | Clipboard | github.com/f1bonacc1/glippy | v1.2.0 |
-| Testing | Go `testing` package (`main_test.go`, 107 tests) | stdlib |
+| Testing | Go `testing` package (`main_test.go`, 112 tests) | stdlib |
 
 ---
 
@@ -29,7 +29,7 @@ go build -o qe .             # explicit output name
 go build -buildvcs=false -o qe .   # build without VCS info (used for VPS deploys per README)
 
 # Test
-go test ./...                # 107 tests in main_test.go
+go test ./...                # 112 tests in main_test.go
 go test -v ./...             # verbose per-test output
 go vet .                     # static analysis, not automated
 
@@ -95,7 +95,7 @@ qe is a terminal application; its "API" is keyboard and mouse input dispatched i
 | Home/End | Jump to line start/end; with Shift, extend selection |
 | PgUp/PgDn | Scroll by a screen height |
 | Ctrl+C | Copy selection (or current line) to internal + system clipboard |
-| Ctrl+V | Paste from system clipboard (falls back to internal clipboard) |
+| Ctrl+V | Paste from system clipboard (falls back to internal clipboard); reads asynchronously via `requestClipboardPaste`/`pasteReadyEvent` unless the internal clipboard is already current |
 | F8 | Delete current line |
 | Tab | Insert spaces to next tab stop (`tabWidth = 4`); on a non-empty selection, indents every touched line instead (selection stays active) |
 | *(printable rune)* | Insert character (replaces selection if active) |
@@ -116,7 +116,7 @@ qe is a terminal application; its "API" is keyboard and mouse input dispatched i
 | Left click | Move cursor to click position (accounts for gutter width and scroll) |
 | Shift + left click | Extend selection from current cursor to click point |
 | Left drag | Extend selection continuously |
-| Middle click | Paste system clipboard at cursor |
+| Middle click | Paste system clipboard at cursor; reads asynchronously via `requestClipboardPaste` (no internal-clipboard fallback) |
 
 > ⚠️ README.md documents this same key set — cross-checked and consistent as of this init. Keep both in sync when changing bindings (per `AGENTS.md:157`).
 
@@ -203,7 +203,8 @@ Everything lives as methods on `*Editor` or free functions in `main.go`; there i
 - **Purpose:** Anchor-based text selection; canonicalizes anchor/cursor into start/end regardless of drag direction
 
 ### Clipboard
-- **Functions:** `writeClipboard`, `readClipboard`, `setStatusMsg`
+- **Functions:** `writeClipboard`, `readClipboard`, `requestClipboardPaste`,
+  `handleClipboardPasteReady`, `setStatusMsg`
 - **Purpose:** System clipboard integration. Write path: `QE_CLIPBOARD_SOCKET` Unix
   socket (Perl/VTE embedding) if set, else `glippy.SetWithMethod` (native X11/Wayland,
   or an automatic OSC52-over-`/dev/tty` fallback when no display is available — e.g.
@@ -212,6 +213,17 @@ Everything lives as methods on `*Editor` or free functions in `main.go`; there i
   `vibe/reviews/2026-09-05-clipboard-remote-copy-review.md`) or when every path fails.
   Read path: `glippy.Get`, then `wl-paste`/`xclip -o`/`xsel -o`; no OSC52 read-back
   exists (not supported by `glippy` or by virtually any terminal, for security).
+- **Async read (added 2026-12-19, see D-016):** `readClipboard` itself still blocks
+  (up to ~1s across its `glippy`/shell timeouts), but is no longer called directly
+  from the event loop. `requestClipboardPaste(fallback)` runs it in its own goroutine
+  and posts a `pasteReadyEvent{lines, fallback}` (a `tcell.Event`, same mechanism as
+  `redrawEvent`) back to the screen once done; the main loop's `case pasteReadyEvent`
+  calls `handleClipboardPasteReady`, which inserts `lines`, or `fallback` if `lines`
+  is nil. Ctrl+V still pastes the internal clipboard synchronously (no goroutine) when
+  it's set and not stale (`clipboardSynced == false`); only when an OS-clipboard read
+  is actually needed does it go through `requestClipboardPaste(e.clipboard)`.
+  Middle-click always goes through `requestClipboardPaste(nil)` — no internal-clipboard
+  fallback (unchanged from prior behavior).
 - **Note:** see `vibe/DECISIONS.md` D-005/D-006 for the corrected understanding of
   this subsystem (superseding the outdated discrepancy note this used to point to).
 
@@ -318,3 +330,4 @@ no real `tcell.Screen` needed for keys that don't call `e.screen.Size()`.
 | 2026-12-19 | Auto-indent, Ctrl+Left/Right word movement, Ctrl+L go-to-line (`promptGoto`), and `buildHighlights` memory fix (`hlStyles` → `[][]styleSpan` + `styleAt`) — sections 5, 6, 7 updated, test count refreshed (72 → 88) |
 | 2026-12-19 | Save As overwrite confirmation — new `promptSaveAsOverwrite` prompt kind and `performSaveAs` helper (section 5/6), test count refreshed (88 → 93) |
 | 2026-12-19 | Four "mittel" AUDIT_REPORT.md fixes bundled: `hadFinalNewline` now derived on Enter-at-buffer-end (#9), Tab indents an active selection instead of deleting it (#10), `writeFileAtomic`'s non-atomic fallback reports via a new `nonAtomic` return value and a status message (#12), and a new `promptExternalChangeConfirm` prompt + `trySave`/`externallyModified` warn before overwriting a file changed on disk since load/save (#13) — sections 5/6 updated, test count refreshed (93 → 107) |
+| 2026-12-19 | Befund Nr. 6 (mittel-schwerwiegend): OS-clipboard paste reads (`readClipboard`, up to ~1s) moved off the event loop — new `pasteReadyEvent`, `requestClipboardPaste`, `handleClipboardPasteReady`; Ctrl+V/middle-click no longer block the UI — sections 1, 5, 8 updated, test count refreshed (107 → 112) |

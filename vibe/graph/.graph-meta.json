@@ -1,8 +1,8 @@
 {
   "version": 2,
   "created": "2026-09-05T11:32:06Z",
-  "last_updated": "2026-12-19T14:39:18Z",
-  "update_count": 7,
+  "last_updated": "2026-12-19T14:48:41Z",
+  "update_count": 8,
   "mode": "build",
   "nodes_planned": 0,
   "nodes_built": 1,
@@ -19,7 +19,9 @@
     "vibe/SPEC.md",
     "vibe/SPEC_INDEX.md",
     "vibe/CODEBASE.md",
+    "vibe/DECISIONS.md",
+    "vibe/TASKS.md",
     "CLAUDE.md"
   ],
-  "note": "Incremental update for D-013/D-014/D-015 (hadFinalNewline derivation, Tab-indents-selection, non-atomic-save status + external-change confirmation) \u2014 extends the existing text-editing and file-loading-and-saving concepts, no new nodes/edges needed."
+  "note": "Incremental update for D-016 (clipboard paste read moved off the event loop: pasteReadyEvent/requestClipboardPaste/handleClipboardPasteReady) \u2014 extends the existing clipboard concept, no new nodes/edges needed."
 }

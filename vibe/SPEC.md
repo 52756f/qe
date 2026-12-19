@@ -184,13 +184,25 @@ the weight of a full IDE or the modal complexity of vim.
 ---
 
 ### Clipboard integration
-[Inferred from: `main.go` — `writeClipboard`, `readClipboard`]
+[Inferred from: `main.go` — `writeClipboard`, `readClipboard`, `requestClipboardPaste`,
+`handleClipboardPasteReady`]
 
 **What the code does:**
 - Ctrl+C copies the selection (or current line if no selection) to both the internal clipboard field and the OS clipboard.
 - Ctrl+V pastes from the OS clipboard if available, otherwise falls back to the internal clipboard.
 - Middle mouse click also pastes from the OS clipboard.
 - Multi-line clipboard content splits the current line at the cursor and inserts all lines.
+- The OS-clipboard read (`readClipboard`, up to ~1s across its `glippy`/shell-fallback
+  timeouts) runs on a background goroutine instead of the event loop — `requestClipboardPaste`
+  spawns it and posts a `pasteReadyEvent` back once done; the event loop's
+  `handleClipboardPasteReady` then performs the actual insert, with the internal
+  clipboard's value (captured at the time of the key/click) as fallback if the OS read
+  comes back empty. Ctrl+V still pastes the internal clipboard synchronously, with no
+  goroutine at all, when it's set and not marked stale (`clipboardSynced == false`) — the
+  async path only runs when an OS-clipboard read is actually needed. Middle-click always
+  goes through the async path, with no internal-clipboard fallback (matches prior
+  behavior). Fixes the UI freezing for up to ~1-1.5s on a slow/unavailable clipboard
+  (added 2026-12-19, see `vibe/DECISIONS.md` D-016; closes AUDIT_REPORT.md Befund Nr. 6).
 - Write path checks, in order: `QE_CLIPBOARD_SOCKET` (Unix socket, Perl/VTE embedding, write-only), `glippy.SetWithMethod` (native X11/Wayland clipboard, or an automatic OSC 52-over-`/dev/tty` fallback when no display is available), then `wl-copy`/`xclip`/`xsel` shell fallback.
 - Read path checks `glippy.Get`, then `wl-paste`/`xclip -o`/`xsel -o`. There is no OSC 52 read-back — pasting the local clipboard into a remote SSH session is not supported by any path here (a limitation of the terminal ecosystem, not just this code).
 - A transient status-bar message appears when the OSC 52 write path is used (it's fire-and-forget — success only means the escape sequence was sent, not that the local terminal honored it) or when every write path fails (e.g. a selection larger than OSC 52's ~75KB cap on a display-less host).
@@ -199,6 +211,7 @@ the weight of a full IDE or the modal complexity of vim.
 - [ ] If no clipboard mechanism succeeds, paste falls back silently to the internal (in-process) clipboard rather than erroring
 - [ ] Pasting multi-line content correctly splits the line at the cursor position
 - [ ] A copy that reaches no real clipboard (socket, native, OSC52, or shell) shows a status-bar message rather than failing silently
+- [ ] Pasting via Ctrl+V or middle-click never blocks the event loop for the duration of an OS-clipboard read
 
 Full audit: `vibe/reviews/2026-09-05-clipboard-remote-copy-review.md`. Corrects an
 earlier discrepancy note (`vibe/DECISIONS.md` D-002, superseded by D-005/D-006) that

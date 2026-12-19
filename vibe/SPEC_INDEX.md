@@ -13,7 +13,7 @@ Compressed feature map. See `vibe/SPEC.md` for full detail on each item.
 | 4 | Undo/Redo (snapshot-based) | `pushUndo`, `applyUndo`, `applyRedo`, Ctrl+Z / Ctrl+Y | Observed, shipped |
 | 5 | Search (forward, wraparound) | `searchFrom`, Ctrl+F / Ctrl+G | Observed, shipped |
 | 6 | Syntax highlighting (debounced, span-based styles) | `tokenStyle`, `buildHighlights`, `styleAt` | Observed, shipped |
-| 7 | Clipboard integration (OS + internal) | `writeClipboard`, `readClipboard`, Ctrl+C / Ctrl+V | Observed, shipped — ⚠️ CLAUDE.md doc mismatch, see SPEC.md |
+| 7 | Clipboard integration (OS + internal, async paste read) | `writeClipboard`, `readClipboard`, `requestClipboardPaste`, `handleClipboardPasteReady`, Ctrl+C / Ctrl+V | Observed, shipped — ⚠️ CLAUDE.md doc mismatch, see SPEC.md |
 | 8 | Line numbers + scrolling (vertical and horizontal) | `calcGutterWidth`, `Draw`, `drawLine` | Observed, shipped |
 
 **Not implemented (observed absences):** multi-file/tabs, regex search, config file, plugins.

@@ -1451,6 +1451,92 @@ func TestPasteEmptyClipboardIsNoop(t *testing.T) {
 	}
 }
 
+// --- Asynchrones Zwischenablage-Lesen (AUDIT_REPORT.md Befund Nr. 6) ---
+
+func TestCtrlVPastesInternalClipboardImmediatelyWhenNotSynced(t *testing.T) {
+	// Kein Systemzwischenablage-Zugriff nötig: clipboardSynced=false bedeutet,
+	// der interne Stand ist noch aktuell, also sofort und synchron einfügen.
+	e := newTestEditor()
+	setLines(e, "abc")
+	e.cursorX = 1
+	e.clipboard = [][]rune{[]rune("XY")}
+	e.clipboardSynced = false
+
+	e.HandleEvent(keyEvent(tcell.KeyCtrlV, 0))
+
+	assertLines(t, e, "aXYbc")
+}
+
+func TestCtrlVWithNoUsableInternalClipboardDoesNotBlock(t *testing.T) {
+	// clipboard == nil erzwingt den Systemzwischenablage-Pfad. Der darf
+	// HandleEvent nicht blockieren (früher: bis zu ~1s synchron im Event-Loop).
+	e, _, _ := newSimEditor(t, "abc")
+	e.cursorX = 1
+	e.clipboard = nil
+
+	done := make(chan struct{})
+	go func() {
+		e.HandleEvent(keyEvent(tcell.KeyCtrlV, 0))
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("HandleEvent(KeyCtrlV) blocked for >100ms — clipboard read must be async")
+	}
+	// Der Puffer darf sich noch nicht geändert haben — das eigentliche Einfügen
+	// passiert erst, wenn das pasteReadyEvent im Event-Loop ankommt.
+	assertLines(t, e, "abc")
+}
+
+func TestRequestClipboardPastePostsReadyEvent(t *testing.T) {
+	e, screen, _ := newSimEditor(t, "")
+	e.requestClipboardPaste([][]rune{[]rune("fallback")})
+
+	var ev tcell.Event
+	done := make(chan struct{})
+	go func() {
+		ev = screen.PollEvent()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no event posted within 2s")
+	}
+
+	pr, ok := ev.(pasteReadyEvent)
+	if !ok {
+		t.Fatalf("got event %T, want pasteReadyEvent", ev)
+	}
+	if string(pr.fallback[0]) != "fallback" {
+		t.Fatalf("fallback = %v, want [fallback]", pr.fallback)
+	}
+}
+
+func TestHandleClipboardPasteReadyUsesExternalResultWhenPresent(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abc")
+	e.cursorX = 1
+	e.handleClipboardPasteReady(pasteReadyEvent{
+		lines:    [][]rune{[]rune("EXT")},
+		fallback: [][]rune{[]rune("FALLBACK")},
+	})
+	assertLines(t, e, "aEXTbc")
+}
+
+func TestHandleClipboardPasteReadyFallsBackToInternalWhenExternalEmpty(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abc")
+	e.cursorX = 1
+	e.handleClipboardPasteReady(pasteReadyEvent{
+		lines:    nil,
+		fallback: [][]rune{[]rune("FALLBACK")},
+	})
+	assertLines(t, e, "aFALLBACKbc")
+}
+
 // --- Unicode-Rendering ---
 
 func TestGraphemeCellWidth(t *testing.T) {

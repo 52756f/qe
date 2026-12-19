@@ -507,3 +507,47 @@
   existing J/Y/N/Esc confirmation-prompt pattern (`promptSaveAsOverwrite`)
 - **Approved by**: human ("Mach weiter mit den nächsten mittleren Befunden, dann
   gemeinsam committen")
+
+### D-016 — Fix: clipboard paste read moved off the event loop (async)
+
+- **Date**: 2026-12-19
+- **Root cause**: `readClipboard` (via `glippy.Get`'s 500ms-timeout goroutine+select,
+  then up to another 500ms of `wl-paste`/`xclip`/`xsel` shell fallback under a
+  `context.WithTimeout`) was called directly and synchronously from `HandleEvent`'s
+  `KeyCtrlV` case and from the middle-click (`tcell.Button2`) branch in `main()`'s
+  event loop — the same goroutine that polls input and redraws the screen. On a slow
+  or unavailable clipboard (e.g. plain SSH with no clipboard manager running), this
+  freezes the whole UI for up to ~1-1.5s: no keypress response, no redraw, until the
+  call returns.
+- **Fix**: new event type `pasteReadyEvent{lines, fallback [][]rune}` — a
+  `tcell.Event` following the existing `redrawEvent` pattern (`When() time.Time`
+  only). New method `requestClipboardPaste(fallback [][]rune)` runs `readClipboard()`
+  in its own goroutine and posts the result back via `screen.PostEvent`. New method
+  `handleClipboardPasteReady(ev pasteReadyEvent)` performs the actual insert
+  (`pasteClipboard`), using `ev.fallback` when `ev.lines` is nil. The main loop gained
+  one switch case: `case pasteReadyEvent: editor.handleClipboardPasteReady(ev)`.
+  `KeyCtrlV` now pastes the internal clipboard synchronously, with no goroutine at
+  all, when it's set and not stale (`e.clipboard != nil && !e.clipboardSynced`) —
+  the async path only runs when an OS-clipboard read is actually needed, passing
+  `e.clipboard` as the fallback. Middle-click always goes through
+  `requestClipboardPaste(nil)` — no internal-clipboard fallback, matching the prior
+  behavior (middle-click never used the internal clipboard either).
+- **Design call**: `readClipboard` itself is unchanged (still blocks up to ~1s) and
+  touches no `Editor` fields — confirmed by reading its body — so calling it from a
+  background goroutine is safe without extra synchronization; only the
+  buffer-mutating `pasteClipboard` call needed to stay on the main loop goroutine,
+  which `handleClipboardPasteReady` guarantees by running from the event-loop switch.
+- **Scope boundary**: the middle-click dispatch itself stays inline in `main()`
+  rather than being extracted into an `Editor` method — that extraction is
+  AUDIT_REPORT.md Befund Nr. 18 (mouse dispatch untested/unextracted), a separate,
+  not-yet-requested item; this fix only replaces the one blocking call with the new
+  async one at the same call site.
+- **Files in scope**: main.go (new `pasteReadyEvent` type, `requestClipboardPaste`,
+  `handleClipboardPasteReady`, `KeyCtrlV` case, Button2 branch, event-loop switch),
+  main_test.go (5 new tests)
+- **CODEBASE.md update**: Yes — sections 1 (test count 107→112), 5 (Ctrl+V/middle-click
+  rows), 8 (Clipboard services section), changelog
+- **ARCHITECTURE.md update**: No — follows the existing `redrawEvent`/`PostEvent`
+  pattern exactly, no new pattern introduced
+- **Approved by**: human ("Mach weiter mit Befund #6 ... erkläre es vorher was das
+  ist")

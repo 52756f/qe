@@ -12,6 +12,9 @@ developer, distributed via `go install`.
 
 ## Active work
 
+✅ Clipboard-Lesen blockiert Event-Loop nicht mehr — fixed 2026-12-19 (5/5 ✅)
+   Quelle: AUDIT_REPORT.md Befund Nr. 6 (mittel bis schwerwiegend)
+
 ✅ hadFinalNewline-Ableitung, Tab rückt Auswahl ein, Statusmeldung bei nicht-atomarem Speichern, Warnung bei externer Dateiänderung — fixed 2026-12-19 (4/4 ✅)
    Quelle: AUDIT_REPORT.md Befunde Nr. 9, 10, 12, 13 (alle mittel) — Empfehlung 5 aus Abschnitt 4
 
@@ -80,6 +83,31 @@ Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
 ✅ reviewed, 0 P0, 2 P1 (RFX tasks above), 4 P2/P3 logged to `vibe/reviews/backlog.md`.
 
 ## What just happened
+
+✅ Befund Nr. 6 (mittel bis schwerwiegend) behoben: Zwischenablage-Lesen beim
+Einfügen (Ctrl+V, Mittelklick) blockierte bisher synchron im Event-Loop —
+`glippy.Get` (500ms-Timeout über interne Goroutine+select) und danach ggf.
+noch `wl-paste`/`xclip`/`xsel` (nochmal bis zu 500ms über context.WithTimeout)
+liefen direkt in `HandleEvent` bzw. im Maus-Dispatch, sodass die UI im
+Extremfall bis zu ~1-1,5s eingefroren ist (kein Tastendruck, keine
+Neuzeichnung). Fix: neuer `pasteReadyEvent`-Typ (gleiches Muster wie
+`redrawEvent`) plus zwei neue Editor-Methoden:
+- `requestClipboardPaste(fallback [][]rune)` startet `readClipboard()` in
+  einer eigenen Goroutine und postet das Ergebnis als `pasteReadyEvent`
+  zurück in den Event-Loop.
+- `handleClipboardPasteReady(ev pasteReadyEvent)` fügt `ev.lines` ein, oder
+  `ev.fallback`, falls die Systemzwischenablage leer blieb.
+
+Ctrl+V nutzt den internen Zwischenablage-Stand weiterhin sofort und synchron,
+wenn er aktuell ist (`clipboardSynced == false`) — der asynchrone Pfad läuft
+nur, wenn tatsächlich die Systemzwischenablage gelesen werden muss, mit dem
+internen Stand als Fallback. Mittelklick geht immer über den asynchronen Pfad,
+ohne internen Fallback (unverändertes Verhalten). Der Mittelklick-Dispatch
+selbst bleibt in `main()` (nicht in eine Editor-Methode extrahiert) — das ist
+Befund Nr. 18, bewusst nicht Teil dieses Fixes.
+
+5 neue Tests (112 insgesamt), alle grün, `go vet` sauber. README/SPEC.md/
+SPEC_INDEX.md/CODEBASE.md/CLAUDE.md/DECISIONS.md (D-016) aktualisiert.
 
 ✅ Vier weitere "mittel"-Befunde aus AUDIT_REPORT.md auf einmal umgesetzt
 (Abschnitt 4, Empfehlung 5 — bewusst zusammen committet statt einzeln):

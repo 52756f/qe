@@ -69,6 +69,17 @@ type redrawEvent struct{}
 
 func (redrawEvent) When() time.Time { return time.Now() }
 
+// pasteReadyEvent trägt das Ergebnis eines asynchronen Zwischenablage-Lesens
+// zurück in den Event-Loop. fallback wird verwendet, wenn lines leer ist
+// (z.B. kein Clipboard-Manager erreichbar) — bei Ctrl+V der interne Stand,
+// bei Mittelklick nil (kein Fallback, siehe AUDIT_REPORT.md Befund Nr. 6).
+type pasteReadyEvent struct {
+	lines    [][]rune
+	fallback [][]rune
+}
+
+func (pasteReadyEvent) When() time.Time { return time.Now() }
+
 // versionLabel liefert die Versionszeile inklusive Build-Nummer.
 func versionLabel() string {
 	if buildNumber == "" {
@@ -871,6 +882,29 @@ func (e *Editor) writeClipboard() {
 	e.setStatusMsg("Kopieren fehlgeschlagen — keine Zwischenablage erreichbar")
 }
 
+// requestClipboardPaste liest die Systemzwischenablage in einer eigenen
+// Goroutine (kann bis zu ~1s blockieren, siehe readClipboard) und postet das
+// Ergebnis als pasteReadyEvent zurück, statt den Event-Loop zu blockieren
+// (AUDIT_REPORT.md Befund Nr. 6). fallback wird eingefügt, falls das Lesen
+// nichts liefert (nil für "kein Fallback", z.B. Mittelklick).
+func (e *Editor) requestClipboardPaste(fallback [][]rune) {
+	screen := e.screen
+	go func() {
+		lines := e.readClipboard()
+		screen.PostEvent(pasteReadyEvent{lines: lines, fallback: fallback})
+	}()
+}
+
+// handleClipboardPasteReady fügt das Ergebnis eines pasteReadyEvent ein,
+// mit fallback auf den internen Stand, falls die Systemzwischenablage leer war.
+func (e *Editor) handleClipboardPasteReady(ev pasteReadyEvent) {
+	clipboard := ev.lines
+	if clipboard == nil {
+		clipboard = ev.fallback
+	}
+	e.pasteClipboard(clipboard)
+}
+
 // readClipboard versucht, den Inhalt der Systemzwischenablage zu lesen
 func (e *Editor) readClipboard() [][]rune {
 	var text string
@@ -1086,8 +1120,9 @@ func main() {
 					editor.cursorX = x
 				}
 			} else if ev.Buttons() == tcell.Button2 {
-				// Mittelklick: System-Zwischenablage einmal lesen und einfügen
-				editor.pasteClipboard(editor.readClipboard())
+				// Mittelklick: System-Zwischenablage asynchron lesen und einfügen —
+				// blockiert den Event-Loop nicht mehr (Befund Nr. 6)
+				editor.requestClipboardPaste(nil)
 			} else if ev.Buttons() == tcell.Button3 {
 				// Rechtsklick: Auswahl (oder aktuelle Zeile) kopieren
 				editor.dragActive = false
@@ -1103,6 +1138,8 @@ func main() {
 			screen.Sync()
 		case *tcell.EventInterrupt:
 			return
+		case pasteReadyEvent:
+			editor.handleClipboardPasteReady(ev)
 		}
 	}
 }
@@ -1463,13 +1500,15 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		e.copyToClipboard(true)
 
 	case tcell.KeyCtrlV:
-		clipboard := e.clipboard
-		if clipboard == nil || e.clipboardSynced {
-			if ext := e.readClipboard(); ext != nil {
-				clipboard = ext
-			}
+		if e.clipboard != nil && !e.clipboardSynced {
+			// Interner Stand ist aktuell — sofort und synchron einfügen,
+			// kein Systemzwischenablage-Zugriff nötig.
+			e.pasteClipboard(e.clipboard)
+		} else {
+			// Systemzwischenablage-Lesen kann blockieren — asynchron, mit dem
+			// internen Stand als Fallback (siehe AUDIT_REPORT.md Befund Nr. 6).
+			e.requestClipboardPaste(e.clipboard)
 		}
-		e.pasteClipboard(clipboard)
 
 	case tcell.KeyF8:
 		if e.selActive {

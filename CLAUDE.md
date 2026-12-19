@@ -136,6 +136,10 @@ Full detail in `vibe/ARCHITECTURE.md`.
 - Saving the already-open file (Ctrl+S, or save-and-quit) first checks whether it
   changed on disk since load/save (`trySave`/`externallyModified`); if so, a
   confirmation prompt (`promptExternalChangeConfirm`) appears before overwriting it.
+- Pasting from the OS clipboard (Ctrl+V, middle-click) no longer blocks the event
+  loop: `requestClipboardPaste` reads it on a goroutine and posts a `pasteReadyEvent`
+  (same mechanism as `redrawEvent`); `handleClipboardPasteReady` does the actual
+  insert. Ctrl+V still pastes the internal clipboard synchronously when it's current.
 
 ---
 
