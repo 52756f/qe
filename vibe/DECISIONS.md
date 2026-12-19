@@ -1,0 +1,182 @@
+# DECISIONS — qe
+> Append-only. Every drift, scope change, tech choice — logged with full context.
+> Onboarded via vibe-init on 2026-09-05. All decisions prior to this date are untracked.
+
+## Decision types
+- drift — deviated from ARCHITECTURE.md
+- blocker-resolution — impossible; workaround found
+- tech-choice — chose between valid approaches
+- scope-change — added/removed via change: command
+- discovery — unexpected finding affecting future tasks
+
+## Format
+### D-[ID] — [Short title]
+- **Date**: · **Task**: [TASK-ID] · **Type**: [type]
+- **What was planned**: · **What was done**: · **Why**:
+- **Alternatives considered**: · **Impact on other tasks**:
+- **Approved by**: human | agent-autonomous
+
+---
+
+### D-001 — Project onboarded via vibe-init
+- **Date**: 2026-09-05 · **Task**: vibe-init · **Type**: discovery
+- **What was planned**: N/A — legacy project, no prior vibe context
+- **What was done**: Generated vibe/ scaffold from codebase analysis.
+  Stack: Go 1.25.5 + tcell/v2 + chroma/v2 + glippy. Pattern: single-file `package main`,
+  no sub-packages, one mutable `Editor` struct. Files read: 11 of 11 (100% — small codebase,
+  full read, no sampling needed). Full read included `main.go` (961 lines), `AGENTS.md`,
+  `README.md`, `CLAUDE.md`, `go.mod`, both `docs/superpowers/*` files.
+- **Why**: Retrofitting vibe-* skills framework onto existing codebase.
+- **Alternatives considered**: Manual documentation (rejected — too slow and error-prone)
+- **Impact on other tasks**: All vibe-* skills now operational. SPEC.md is provisional —
+  verify before first vibe-review run.
+- **Approved by**: human (triggered vibe-init)
+
+### D-002 — Discovery: CLAUDE.md clipboard docs don't match code
+- **Date**: 2026-09-05 · **Task**: vibe-init · **Type**: discovery
+- **What was planned**: N/A
+- **What was done**: While generating CODEBASE.md, found that `CLAUDE.md` documents an
+  OSC 52 (`/dev/tty`) clipboard fallback and a `QE_CLIPBOARD_SOCKET` env var for Perl/VTE
+  embedding. Grepped `main.go` for "OSC", "/dev/tty", and "QE_CLIPBOARD_SOCKET" — none
+  appear. The actual code path is `glippy.Set/Get` → `wl-copy`/`wl-paste` → `xclip` →
+  `xsel`. Flagged in ARCHITECTURE.md, CODEBASE.md, and SPEC.md rather than silently
+  trusting either source.
+- **Why**: Code is the source of truth per vibe-init's contract; encoding stale docs as
+  fact would mislead future feature/bug work on the clipboard subsystem.
+- **Alternatives considered**: Trust CLAUDE.md and document OSC52/socket behavior anyway
+  (rejected — would violate "never invent" rule; not observed in code).
+- **Impact on other tasks**: Any future `bug:` or `feature:` work touching clipboard
+  behavior should verify actual runtime behavior first, not assume CLAUDE.md is current.
+  Recommend the human either restore the missing feature, remove it from CLAUDE.md, or
+  confirm it lives on an unmerged branch.
+- **Approved by**: agent-autonomous (documentation discrepancy, no code changed)
+
+### D-003 — Fix: Tab undo-grouping bug (RFX-P1-001)
+- **Date**: 2026-09-05 · **Task**: RFX-P1-001 (from baseline review) · **Type**: drift
+- **What was planned**: Fix `vibe/reviews/phase-1-review.md`'s top finding — Tab skipped
+  `pushUndo()` whenever the preceding edit was a rune insert, silently folding the Tab
+  into the prior rune-run's undo snapshot instead of getting its own.
+- **What was done**: Made `main.go`'s `KeyTab` case call `e.pushUndo()`
+  unconditionally, matching every other non-rune destructive mutation (Backspace,
+  Delete, Enter, F8, Ctrl+V). Verified with `go vet` and `go build` — both clean.
+- **Why**: Restores the documented invariant ("consecutive rune inserts share one undo
+  snapshot; everything else gets its own") for the one case that violated it.
+- **Alternatives considered**: None — this was a straightforward logic-inversion bug
+  with one correct fix.
+- **Impact on other tasks**: RFX-P1-001 marked done in `vibe/TASKS.md`. RFX-P1-002 (no
+  test suite) remains open — a regression test for this exact case should be added
+  when the test suite is started.
+- **Approved by**: human (requested "fix it" after reviewing the finding)
+
+### D-004 — Fix: add first test suite (RFX-P1-002)
+- **Date**: 2026-09-05 · **Task**: RFX-P1-002 (from baseline review) · **Type**: drift
+- **What was planned**: Add tests for the pure/near-pure logic identified in the
+  review as both untested and where a test would have caught a real bug: `selBounds`,
+  `isInSelection`, `searchFrom`, `loadFile` (BOM/CRLF/trailing-newline/empty-file),
+  `saveFile` round-trip, and undo-grouping semantics — including a regression test
+  for the Tab bug fixed in D-003.
+- **What was done**: Added `main_test.go` (19 tests, all in `package main` so
+  unexported functions/methods are testable directly). `HandleEvent` is exercised
+  with synthesized `tcell.NewEventKey(...)` events — no real `tcell.Screen` needed
+  for any key that doesn't call `e.screen.Size()` (PgUp/PgDn aren't covered yet for
+  that reason). Verified the Tab regression test actually fails against the
+  pre-D-003 buggy code (reintroduced the bug, confirmed `TestTabAfterTypingGetsItsOwnUndoStep`
+  fails, then restored the fix) before trusting it as a real regression guard.
+  `go test ./...`, `go vet ./...`, and `go build` all pass.
+- **Why**: This was the #2 finding in the baseline review, and the review noted the
+  Tab bug (D-003) was "exactly the kind of regression a table-driven test... would
+  have caught" — so the test suite was built to actually prove that claim, not just
+  add tests for their own sake.
+- **Alternatives considered**: A `tests/` folder (rejected — no precedent in this
+  single-file project; `vibe/ARCHITECTURE.md` folder rules say everything lives at
+  root, and Go convention co-locates `_test.go` files with the code they test).
+- **Impact on other tasks**: `vibe/ARCHITECTURE.md` § Testing and `vibe/CODEBASE.md`
+  §§1, 2, 4, 10 updated to reflect the test suite now existing. Not covered yet:
+  `Draw()`/screen rendering, mouse event handling, and PgUp/PgDn (all need a fake
+  `tcell.Screen` or `tcell.SimulationScreen` — a reasonable next testing task, not
+  done here since it wasn't part of RFX-P1-002's stated scope).
+- **Approved by**: human (said "next" after the Tab fix, continuing the review's
+  recommended next task)
+
+### D-005 — Correction to D-002: OSC 52 *is* implemented, transitively via glippy
+- **Date**: 2026-09-05 · **Task**: scoped review "clipboard copy from remote to local
+  between tabs" · **Type**: discovery
+- **What was planned**: N/A — this is a correction to a prior discovery entry.
+- **What was done**: D-002 (vibe-init baseline) concluded OSC 52 was "not present"
+  because grepping `main.go` for "OSC"/"/dev/tty" found nothing. This scoped review
+  read the actual source of the pinned dependency
+  (`$GOMODCACHE/github.com/f1bonacc1/glippy@v1.2.0/glippy_osc52.go` and
+  `glippy_linux.go`) and confirmed `glippy.Set()` automatically falls back to writing
+  an OSC 52 escape sequence to `/dev/tty` whenever no X11/Wayland connection is
+  available — exactly the headless-SSH case CLAUDE.md's clipboard section describes.
+  Verified empirically with a throwaway Go program calling `glippy.SetWithMethod`
+  with display env vars unset: `method="osc52"`. Also discovered a real cap: OSC 52
+  payloads over 74,994 bytes fail outright (verified empirically: an 80,001-byte
+  payload returned `OSC 52 payload too large`), and `main.go`'s own wl-copy/xclip/xsel
+  fallback can't rescue that on a truly headless host — logged as RFX-CB-001.
+  Additionally discovered, via `git diff 35712c3 -- main.go` and `git log -S`, that
+  the *committed* HEAD still has a working `QE_CLIPBOARD_SOCKET` Unix-socket bridge
+  (added in commit `595e161`) that the current *uncommitted* working tree has removed
+  in favor of `glippy` — logged separately as RFX-CB-002, flagged for a human decision
+  rather than treated as a bug, since it may be an intentional replacement.
+- **Why**: Code (including transitive dependencies) is the source of truth. The
+  original D-002 was accurate about what `main.go`'s own text contains, but incomplete
+  about what the program actually does at runtime — worth correcting rather than
+  leaving the earlier, narrower claim standing uncorrected.
+- **Alternatives considered**: Leave D-002 as-is and only add a new entry (rejected —
+  a future reader skimming DECISIONS.md would see D-002's "not present" claim first
+  and could act on it before finding this correction; this entry cross-references
+  D-002 explicitly instead).
+- **Impact on other tasks**: `vibe/ARCHITECTURE.md`, `vibe/CODEBASE.md`, and
+  `CLAUDE.md`'s Clipboard sections need updating to describe the real mechanism
+  (native OS clipboard when a local display session exists; automatic OSC52-over-
+  `/dev/tty` fallback via `glippy` otherwise; qe's own wl-copy/xclip/xsel as a further
+  fallback if even that fails). Full findings in
+  `vibe/reviews/2026-09-05-clipboard-remote-copy-review.md`.
+- **Approved by**: agent-autonomous (documentation/discovery correction, no code
+  changed — RFX-CB-002 explicitly awaits human input before any code change)
+
+### D-006 — Fix: all four clipboard-review findings (RFX-CB-001 through RFX-CB-004)
+- **Date**: 2026-09-05 · **Task**: findings from
+  `vibe/reviews/2026-09-05-clipboard-remote-copy-review.md` · **Type**: drift
+  (RFX-CB-001, RFX-CB-003) + scope-change (RFX-CB-002) + discovery (RFX-CB-004, docs)
+- **What was planned**: Fix the two P1s (RFX-CB-001 silent large-copy failure,
+  RFX-CB-002 the missing socket bridge), the P2 (RFX-CB-003 discarded method info),
+  and the P3 (RFX-CB-004 undocumented tmux requirement) — user said "fix all" after
+  being asked whether to fix the code issues or settle the socket question first.
+- **What was done**:
+  1. Added `Editor.statusMsg`/`statusMsgTime` and a `setStatusMsg` helper; `Draw()`'s
+     bottom bar shows it for `statusMsgDuration` (3s) in place of the default hint
+     when set (main.go: `Editor` struct, `Draw()`).
+  2. `writeClipboard` now checks `QE_CLIPBOARD_SOCKET` first (restored verbatim from
+     git HEAD `35712c3`, additive — placed *before* `glippy`, matching its original
+     priority), then `glippy.SetWithMethod` (upgraded from `glippy.Set`, surfacing a
+     status message when the OSC52 method was used), then the existing
+     wl-copy/xclip/xsel fallback, and finally a failure status message if nothing
+     worked.
+  3. Added `README.md` § "Clipboard over SSH" documenting the tmux
+     `allow-passthrough` requirement, the ~75KB OSC52 cap, and the copy/paste
+     asymmetry; cross-referenced from `CLAUDE.md`.
+  4. Added tests: `TestWriteClipboardUsesSocketWhenSet` (a real `net.Listen("unix",
+     ...)` listener asserting the socket path is used and receives the exact copied
+     text — regression guard against RFX-CB-002 silently regressing again) and
+     `TestSetStatusMsg`. Full suite (21 tests), `go vet`, `go build`, `gofmt -l` all
+     clean after the change.
+- **Why**: RFX-CB-001/003 were real silent-failure bugs found by the clipboard review.
+  RFX-CB-002 (the socket restoration) was a judgment call, not something explicitly
+  re-confirmed by the human — see below.
+- **Alternatives considered for RFX-CB-002 specifically**: (a) leave it removed,
+  trusting the uncommitted refactor's apparent intent to replace it with `glippy`;
+  (b) ask and block until answered; (c) restore it additively, ahead of `glippy`, so
+  neither capability is lost, and flag it clearly for confirmation. Chose (c): it's
+  the only option that can't silently destroy a working integration (Perl/VTE
+  embedding) if the removal in the uncommitted diff was accidental rather than
+  deliberate, and it's trivially revertible (one hunk, `main.go` lines ~325-332) if
+  the human confirms (a) was actually intended.
+- **Impact on other tasks**: `vibe/reviews/backlog.md` and `vibe/TASKS.md` RFX-CB-001
+  through RFX-CB-004 all marked resolved.
+- **Approved by**: human said "fix all" in response to being asked whether to fix
+  the code issues or settle the socket question first; the socket-restoration
+  approach itself was an agent-autonomous judgment call under those instructions,
+  explicitly flagged for confirmation — **confirmed by the human 2026-09-05**
+  ("yes, keep the socket restoration").

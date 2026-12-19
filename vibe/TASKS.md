@@ -1,0 +1,65 @@
+# TASKS — qe
+> Onboarded via vibe-init on 2026-09-05.
+> This project was not built using the vibe-* framework.
+> TASKS.md starts here. All future work tracked from this point forward.
+
+## What we're working with
+
+A minimal terminal text editor written in Go (single `main.go`, ~960 lines), built on
+`tcell` for terminal I/O and `chroma` for syntax highlighting. Supports file editing,
+visual selection, undo, search, and OS clipboard integration. No tests, no CI, one
+developer, distributed via `go install`.
+
+## Active work
+
+🔶 Review fixes recommended — baseline review (1/2, non-blocking — 0 P0 issues found)
+   No phase gate is blocked (this project has no phase structure), but these are real
+   bugs found during the 2026-09-05 baseline review:
+   - [x] RFX-P1-001 · Tab breaks undo grouping — merges with preceding rune-run
+                       File: main.go:817-820 (now unconditional `pushUndo()`) ·
+                       Fixed 2026-09-05 — `go vet`/`go build` clean after fix.
+   - [x] RFX-P1-002 · No automated test suite exists
+                       Fixed 2026-09-05 — added main_test.go: 19 tests covering
+                       selBounds, isInSelection, searchFrom, loadFile round-trip
+                       (BOM/CRLF/trailing-newline), saveFile round-trip, undo
+                       grouping, undo-stack cap, and a regression test for
+                       RFX-P1-001 (verified it fails against the buggy code).
+   → Full report: vibe/reviews/phase-1-review.md
+
+🔶 Clipboard scoped review (2026-09-05) — all fixed and confirmed:
+   - [x] RFX-CB-002 · Restored `QE_CLIPBOARD_SOCKET` as the highest-priority path in
+                       `writeClipboard`, ahead of `glippy` — confirmed intentional by
+                       the project owner 2026-09-05.
+   - [x] RFX-CB-001 · Fixed — `writeClipboard` now shows a status-bar message when
+                       every fallback (socket, glippy, wl-copy/xclip/xsel) fails, so a
+                       failed >75KB copy over SSH is no longer silent.
+   - [x] RFX-CB-003 · Fixed — switched to `glippy.SetWithMethod`; when the OSC 52 path
+                       is used (fire-and-forget, per glippy's own docs), a status-bar
+                       note tells the user to verify their terminal received it.
+   - [x] RFX-CB-004 · Fixed — added a "Clipboard over SSH" section to README.md
+                       documenting the tmux `allow-passthrough` requirement, the ~75KB
+                       cap, and the copy/paste asymmetry.
+   Added tests: TestWriteClipboardUsesSocketWhenSet (regression guard for the
+   restored socket priority), TestSetStatusMsg.
+   → Full report: vibe/reviews/2026-09-05-clipboard-remote-copy-review.md
+
+## Completed
+
+(prior work not tracked — project onboarded on 2026-09-05; see `git log` for full
+history back to the initial commit and the select-all feature's own
+`docs/superpowers/specs/` + `docs/superpowers/plans/` docs)
+
+## Phase gates
+
+Not applicable in the Phase 1/2/3 sense — project pre-dates the vibe-* framework.
+Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
+✅ reviewed, 0 P0, 2 P1 (RFX tasks above), 4 P2/P3 logged to `vibe/reviews/backlog.md`.
+
+## What's next
+
+Both RFX tasks from the baseline review are done. `go test ./...` now runs 19 tests
+(all passing) instead of "no test files".
+
+Things worth resolving next:
+1. Whether the compiled `qe` binary and the two unrelated scratch files (`neu.txt`,
+   `resumeclaude`) should be gitignored/removed from the working tree.

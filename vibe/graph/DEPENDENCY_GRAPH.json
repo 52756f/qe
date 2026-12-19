@@ -1,0 +1,50 @@
+{
+  "main.go": {
+    "state": "built",
+    "type": "source",
+    "concept": "text-editing",
+    "concept_source": "INFERRED",
+    "concept_confidence": 0.7,
+    "concept_evidence": "Single file implements every feature area; text-editing (HandleEvent) chosen as primary concept because it is the largest handler by line count. See secondary_concepts for the other seven feature areas this file also implements.",
+    "secondary_concepts": [
+      "file-loading-saving",
+      "selection",
+      "undo",
+      "search",
+      "syntax-highlighting",
+      "clipboard-integration",
+      "line-numbers-scrolling"
+    ],
+    "imports": [
+      {
+        "file": "github.com/gdamore/tcell/v2",
+        "source": "EXTRACTED",
+        "confidence": 1.0,
+        "evidence": "main.go:13 import, external dependency (terminal I/O), not an internal file"
+      },
+      {
+        "file": "github.com/alecthomas/chroma/v2",
+        "source": "EXTRACTED",
+        "confidence": 1.0,
+        "evidence": "main.go:10-11 import, external dependency (syntax highlighting), not an internal file"
+      },
+      {
+        "file": "github.com/f1bonacc1/glippy",
+        "source": "EXTRACTED",
+        "confidence": 1.0,
+        "evidence": "main.go:12 import, external dependency (clipboard), not an internal file"
+      }
+    ],
+    "imported_by": [],
+    "external_process_calls": [
+      {
+        "command": "wl-copy / wl-paste / xclip / xsel",
+        "source": "EXTRACTED",
+        "confidence": 1.0,
+        "evidence": "main.go writeClipboard/readClipboard: os/exec.Command fallback chain when glippy fails"
+      }
+    ],
+    "rationale": [],
+    "note": "No sub-packages exist. This is the only Go source file in the module, so it has zero internal import/imported_by edges. All confidence tagging above concerns external library and process dependencies, not file-to-file relationships."
+  }
+}

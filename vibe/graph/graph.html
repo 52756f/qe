@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>qe — Dependency Graph</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; overflow: hidden; }
+  #canvas { width: 100vw; height: 100vh; display: block; }
+  #controls {
+    position: fixed; top: 16px; left: 16px;
+    background: #1e293b; border-radius: 8px; padding: 12px;
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap; max-width: 90vw;
+  }
+  #controls input, #controls select, #controls button {
+    background: #0f172a; color: #e2e8f0; border: 1px solid #334155;
+    border-radius: 6px; padding: 6px 10px; font-size: 13px;
+  }
+  #controls button { cursor: pointer; }
+  #controls button:hover { background: #334155; }
+  #stats { font-size: 12px; color: #94a3b8; }
+  #sidebar {
+    position: fixed; right: 0; top: 0; bottom: 0; width: 340px;
+    background: #1e293b; padding: 20px; overflow-y: auto;
+    transform: translateX(100%); transition: transform 0.2s;
+    box-shadow: -4px 0 16px rgba(0,0,0,0.3);
+  }
+  #sidebar.open { transform: translateX(0); }
+  #sidebar h3 { margin-bottom: 10px; color: #f1f5f9; }
+  #sidebar .field { margin-bottom: 10px; font-size: 13px; }
+  #sidebar .field b { color: #94a3b8; display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px; }
+  #sidebar ul { list-style: none; padding-left: 0; }
+  #sidebar li { padding: 4px 0; font-size: 13px; border-bottom: 1px solid #334155; }
+  #close-sidebar { position: absolute; top: 12px; right: 14px; cursor: pointer; color: #94a3b8; background: none; border: none; font-size: 18px; }
+  text { fill: #e2e8f0; font-size: 12px; pointer-events: none; }
+  .edge { stroke: #475569; stroke-width: 1.5; }
+  .node { cursor: pointer; stroke: #0f172a; stroke-width: 2; }
+  .node.dim, .edge.dim, text.dim { opacity: 0.15; }
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <input type="text" id="search" placeholder="Search nodes...">
+  <button id="toggle-view">Switch to File view</button>
+  <label><input type="checkbox" id="show-planned" checked> Show planned</label>
+  <span id="stats"></span>
+</div>
+
+<svg id="canvas">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#64748b" stroke-width="1.5" stroke-linecap="round"/>
+    </marker>
+  </defs>
+  <g id="edges"></g>
+  <g id="nodes"></g>
+</svg>
+
+<div id="sidebar">
+  <button id="close-sidebar">✕</button>
+  <h3 id="node-name"></h3>
+  <div id="node-details"></div>
+</div>
+
+<script>
+const DEPENDENCY_GRAPH = {"main.go":{"state":"built","type":"source","concept":"text-editing","secondary_concepts":["file-loading-saving","selection","undo","search","syntax-highlighting","clipboard-integration","line-numbers-scrolling"],"imports":["github.com/gdamore/tcell/v2 (external)","github.com/alecthomas/chroma/v2 (external)","github.com/f1bonacc1/glippy (external)"],"imported_by":[]}};
+
+const CONCEPT_GRAPH = {"file-loading-saving":{"state":"built","type":"feature","files":["main.go"],"depends_on":[],"depended_on_by":["text-editing"]},"text-editing":{"state":"built","type":"feature","files":["main.go"],"depends_on":["file-loading-saving"],"depended_on_by":["selection","undo"]},"selection":{"state":"built","type":"feature","files":["main.go"],"depends_on":["text-editing"],"depended_on_by":["clipboard-integration"]},"undo":{"state":"built","type":"feature","files":["main.go"],"depends_on":["text-editing"],"depended_on_by":[]},"search":{"state":"built","type":"feature","files":["main.go"],"depends_on":[],"depended_on_by":[]},"syntax-highlighting":{"state":"built","type":"feature","files":["main.go"],"depends_on":["file-loading-saving"],"depended_on_by":[]},"clipboard-integration":{"state":"built","type":"feature","files":["main.go"],"depends_on":["selection"],"depended_on_by":[]},"line-numbers-scrolling":{"state":"built","type":"feature","files":["main.go"],"depends_on":[],"depended_on_by":[]}};
+
+const svg = document.getElementById('canvas');
+const edgesG = document.getElementById('edges');
+const nodesG = document.getElementById('nodes');
+const ns = "http://www.w3.org/2000/svg";
+let currentView = 'concept';
+
+function buildGraphData(view) {
+  if (view === 'file') {
+    const nodes = Object.keys(DEPENDENCY_GRAPH).map(id => ({
+      id, type: DEPENDENCY_GRAPH[id].type, state: DEPENDENCY_GRAPH[id].state,
+      degree: (DEPENDENCY_GRAPH[id].imports||[]).length + (DEPENDENCY_GRAPH[id].imported_by||[]).length
+    }));
+    return { nodes, edges: [] };
+  }
+  const nodes = Object.keys(CONCEPT_GRAPH).map(id => ({
+    id, type: 'concept', state: CONCEPT_GRAPH[id].state,
+    degree: (CONCEPT_GRAPH[id].depends_on||[]).length + (CONCEPT_GRAPH[id].depended_on_by||[]).length,
+    fileCount: (CONCEPT_GRAPH[id].files||[]).length
+  }));
+  const edges = [];
+  for (const [id, c] of Object.entries(CONCEPT_GRAPH)) {
+    for (const dep of (c.depends_on || [])) edges.push({ source: id, target: dep });
+  }
+  return { nodes, edges };
+}
+
+function radiusFor(n) {
+  if (currentView === 'concept') return 10 + Math.min(n.fileCount || 1, 6) * 3;
+  const d = n.degree;
+  if (d <= 2) return 8;
+  if (d <= 6) return 14;
+  if (d <= 12) return 20;
+  return 28;
+}
+
+class ForceGraph {
+  constructor(nodes, edges) {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.nodes = nodes.map(n => ({ ...n, x: w/2 + (Math.random()-0.5)*400, y: h/2 + (Math.random()-0.5)*400, vx: 0, vy: 0 }));
+    this.edges = edges;
+    this.alpha = 1;
+  }
+  tick() {
+    for (let i = 0; i < this.nodes.length; i++) {
+      for (let j = i + 1; j < this.nodes.length; j++) {
+        const a = this.nodes[i], b = this.nodes[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+        const force = (220 * 220) / (dist * dist);
+        a.vx -= force * dx / dist; a.vy -= force * dy / dist;
+        b.vx += force * dx / dist; b.vy += force * dy / dist;
+      }
+    }
+    for (const edge of this.edges) {
+      const a = this.nodes.find(n => n.id === edge.source);
+      const b = this.nodes.find(n => n.id === edge.target);
+      if (!a || !b) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+      const force = (dist - 160) * 0.04;
+      a.vx += force * dx / dist; a.vy += force * dy / dist;
+      b.vx -= force * dx / dist; b.vy -= force * dy / dist;
+    }
+    this.alpha *= 0.995;
+    const w = window.innerWidth, h = window.innerHeight;
+    for (const node of this.nodes) {
+      node.x += node.vx * this.alpha; node.y += node.vy * this.alpha;
+      node.vx *= 0.85; node.vy *= 0.85;
+      node.x = Math.max(40, Math.min(w-40, node.x));
+      node.y = Math.max(40, Math.min(h-40, node.y));
+    }
+  }
+  run(iterations = 400) { for (let i = 0; i < iterations; i++) this.tick(); }
+}
+
+let fg;
+
+function render(view) {
+  currentView = view;
+  const { nodes, edges } = buildGraphData(view);
+  fg = new ForceGraph(nodes, edges);
+  fg.run(400);
+
+  edgesG.innerHTML = '';
+  nodesG.innerHTML = '';
+
+  for (const e of fg.edges) {
+    const a = fg.nodes.find(n => n.id === e.source);
+    const b = fg.nodes.find(n => n.id === e.target);
+    if (!a || !b) continue;
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('class', 'edge');
+    line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
+    line.setAttribute('x2', b.x); line.setAttribute('y2', b.y);
+    line.setAttribute('marker-end', 'url(#arrow)');
+    line.dataset.source = e.source; line.dataset.target = e.target;
+    edgesG.appendChild(line);
+  }
+
+  for (const n of fg.nodes) {
+    const g = document.createElementNS(ns, 'g');
+    g.setAttribute('data-id', n.id);
+    const r = radiusFor(n);
+    const circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('class', 'node');
+    circle.setAttribute('cx', n.x); circle.setAttribute('cy', n.y);
+    circle.setAttribute('r', r);
+    circle.setAttribute('fill', n.state === 'planned' ? '#475569' : '#6366f1');
+    if (n.state === 'planned') circle.setAttribute('stroke-dasharray', '4');
+    circle.addEventListener('click', () => showNodeDetails(n.id, view));
+    circle.addEventListener('mouseenter', () => highlight(n.id));
+    circle.addEventListener('mouseleave', () => clearHighlight());
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', n.x); label.setAttribute('y', n.y - r - 6);
+    label.setAttribute('text-anchor', 'middle');
+    label.textContent = n.id;
+    g.appendChild(circle); g.appendChild(label);
+    nodesG.appendChild(g);
+  }
+
+  document.getElementById('stats').textContent = `${fg.nodes.length} nodes · ${fg.edges.length} edges (${view} view)`;
+}
+
+function highlight(id) {
+  const related = new Set([id]);
+  document.querySelectorAll('.edge').forEach(e => {
+    if (e.dataset.source === id) related.add(e.dataset.target);
+    if (e.dataset.target === id) related.add(e.dataset.source);
+  });
+  nodesG.querySelectorAll('g').forEach(g => {
+    g.querySelector('circle').classList.toggle('dim', !related.has(g.dataset.id));
+    g.querySelector('text').classList.toggle('dim', !related.has(g.dataset.id));
+  });
+  edgesG.querySelectorAll('.edge').forEach(e => {
+    e.classList.toggle('dim', !(related.has(e.dataset.source) && related.has(e.dataset.target)));
+  });
+}
+function clearHighlight() {
+  document.querySelectorAll('.dim').forEach(el => el.classList.remove('dim'));
+}
+
+function showNodeDetails(id, view) {
+  const data = view === 'file' ? DEPENDENCY_GRAPH[id] : CONCEPT_GRAPH[id];
+  document.getElementById('node-name').textContent = id;
+  let html = `<div class="field"><b>State</b>${data.state}</div><div class="field"><b>Type</b>${data.type}</div>`;
+  if (view === 'file') {
+    html += `<div class="field"><b>Concept</b>${data.concept}${data.secondary_concepts ? ' + ' + data.secondary_concepts.length + ' more' : ''}</div>`;
+    html += `<div class="field"><b>Imports</b><ul>${(data.imports||[]).map(i => `<li>${i}</li>`).join('') || '<li>none</li>'}</ul></div>`;
+    html += `<div class="field"><b>Imported by</b><ul>${(data.imported_by||[]).map(i => `<li>${i}</li>`).join('') || '<li>none</li>'}</ul></div>`;
+  } else {
+    html += `<div class="field"><b>Files</b><ul>${(data.files||[]).map(i => `<li>${i}</li>`).join('')}</ul></div>`;
+    html += `<div class="field"><b>Depends on</b><ul>${(data.depends_on||[]).map(i => `<li>${i}</li>`).join('') || '<li>none</li>'}</ul></div>`;
+    html += `<div class="field"><b>Depended on by</b><ul>${(data.depended_on_by||[]).map(i => `<li>${i}</li>`).join('') || '<li>none</li>'}</ul></div>`;
+  }
+  document.getElementById('node-details').innerHTML = html;
+  document.getElementById('sidebar').classList.add('open');
+}
+
+document.getElementById('close-sidebar').addEventListener('click', () => {
+  document.getElementById('sidebar').classList.remove('open');
+});
+
+document.getElementById('toggle-view').addEventListener('click', (e) => {
+  const next = currentView === 'concept' ? 'file' : 'concept';
+  e.target.textContent = `Switch to ${next === 'file' ? 'concept' : 'file'} view`;
+  render(next);
+});
+
+document.getElementById('search').addEventListener('input', (e) => {
+  const q = e.target.value.toLowerCase();
+  nodesG.querySelectorAll('g').forEach(g => {
+    const match = !q || g.dataset.id.toLowerCase().includes(q);
+    g.querySelector('circle').classList.toggle('dim', !match);
+    g.querySelector('text').classList.toggle('dim', !match);
+  });
+});
+
+function resize() {
+  svg.setAttribute('width', window.innerWidth);
+  svg.setAttribute('height', window.innerHeight);
+}
+window.addEventListener('resize', resize);
+resize();
+render('concept');
+</script>
+
+</body>
+</html>

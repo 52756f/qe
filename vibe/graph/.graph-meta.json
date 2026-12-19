@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "created": "2026-09-05T11:32:06Z",
+  "last_updated": "2026-09-05T11:32:06Z",
+  "update_count": 0,
+  "mode": "build",
+  "nodes_planned": 0,
+  "nodes_built": 1,
+  "god_nodes": [],
+  "god_nodes_note": "Only one source file exists (main.go) with zero internal import/imported_by edges, so degree centrality is 0 for it. No god nodes in this codebase — recompute after new files are added.",
+  "god_nodes_computed_at": "2026-09-05T11:32:06Z",
+  "ambiguous_count": 0,
+  "ambiguous": [],
+  "project": "qe"
+}

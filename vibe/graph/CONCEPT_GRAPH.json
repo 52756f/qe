@@ -1,0 +1,80 @@
+{
+  "file-loading-saving": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'File loading and saving' section, vibe/CODEBASE.md §8 File I/O",
+    "depends_on": [],
+    "depended_on_by": ["text-editing"]
+  },
+  "text-editing": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'Text editing' section, vibe/CODEBASE.md §5 HandleEvent",
+    "depends_on": ["file-loading-saving"],
+    "depended_on_by": ["selection", "undo"]
+  },
+  "selection": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'Selection (visual, anchor-based)' section, docs/superpowers/specs/2026-05-03-select-all-design.md",
+    "depends_on": ["text-editing"],
+    "depended_on_by": ["clipboard-integration"]
+  },
+  "undo": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'Undo' section, vibe/CODEBASE.md §8 Undo",
+    "depends_on": ["text-editing"],
+    "depended_on_by": []
+  },
+  "search": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'Search' section, vibe/CODEBASE.md §8 Search",
+    "depends_on": [],
+    "depended_on_by": []
+  },
+  "syntax-highlighting": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'Syntax highlighting' section, vibe/CODEBASE.md §8 Syntax highlighting",
+    "depends_on": ["file-loading-saving"],
+    "depended_on_by": []
+  },
+  "clipboard-integration": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'Clipboard integration' section, vibe/CODEBASE.md §8 Clipboard. OSC52 fallback confirmed present transitively via the glippy dependency (D-005). QE_CLIPBOARD_SOCKET restored 2026-09-05 and confirmed intentional by the project owner (D-006) — see vibe/reviews/2026-09-05-clipboard-remote-copy-review.md."
+  },
+  "line-numbers-scrolling": {
+    "state": "built",
+    "type": "feature",
+    "files": ["main.go"],
+    "concept_source": "EXTRACTED",
+    "concept_confidence": 1.0,
+    "concept_evidence": "vibe/SPEC.md 'Line numbers and scrolling' section, vibe/CODEBASE.md §7 Draw",
+    "depends_on": [],
+    "depended_on_by": []
+  }
+}
