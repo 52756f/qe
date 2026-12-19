@@ -247,6 +247,18 @@ func TestLoadFileNormalizesCRLF(t *testing.T) {
 	}
 }
 
+func TestLoadFileRejectsInvalidUTF8(t *testing.T) {
+	// "café" Latin-1-kodiert: 0xE9 ist kein gültiges UTF-8-Folgebyte.
+	path := writeTempFile(t, "caf\xe9\n")
+	_, _, _, err := loadFile(path)
+	if err == nil {
+		t.Fatal("loadFile() error = nil, want an error for a non-UTF-8 file (must not silently corrupt it via U+FFFD)")
+	}
+	if os.IsNotExist(err) {
+		t.Fatalf("loadFile() error = %v, want an encoding error, not 'file not found'", err)
+	}
+}
+
 func TestLoadFileEmptyFile(t *testing.T) {
 	path := writeTempFile(t, "")
 	lines, trailingNL, _, err := loadFile(path)

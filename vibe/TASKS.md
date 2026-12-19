@@ -12,6 +12,9 @@ developer, distributed via `go install`.
 
 ## Active work
 
+✅ UTF-8-Datenverlust beim Öffnen/Speichern nicht-UTF-8-Dateien — fixed 2026-12-19 (3/3 ✅)
+   Quelle: AUDIT_REPORT.md Befund Nr. 1 (kritisch, Datenverlust)
+
 🔶 Review fixes recommended — baseline review (1/2, non-blocking — 0 P0 issues found)
    No phase gate is blocked (this project has no phase structure), but these are real
    bugs found during the 2026-09-05 baseline review:
@@ -55,10 +58,17 @@ Not applicable in the Phase 1/2/3 sense — project pre-dates the vibe-* framewo
 Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
 ✅ reviewed, 0 P0, 2 P1 (RFX tasks above), 4 P2/P3 logged to `vibe/reviews/backlog.md`.
 
-## What's next
+## What just happened
 
-Both RFX tasks from the baseline review are done. `go test ./...` now runs 19 tests
-(all passing) instead of "no test files".
+✅ Bug fixed: Nicht-UTF-8-Dateien (z.B. Latin-1, UTF-16) wurden beim Öffnen
+still über U+FFFD-Ersatzzeichen beschädigt und beim Speichern irreversibel
+in diesem Zustand zurückgeschrieben (AUDIT_REPORT.md, Befund Nr. 1).
+`loadFile` prüft jetzt `utf8.Valid(data)` und bricht mit Fehler ab, statt zu
+laden — main()'s bestehender fatal-load-error-Pfad (main.go:790-793) fängt
+das unverändert ab, kein neuer Code dafür nötig. Regression test
+`TestLoadFileRejectsInvalidUTF8`, alle 61 Tests grün, Build/`go vet` sauber.
+
+## What's next
 
 Things worth resolving next:
 1. Whether the compiled `qe` binary and the two unrelated scratch files (`neu.txt`,

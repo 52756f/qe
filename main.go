@@ -393,6 +393,12 @@ func loadFile(filename string) (lines [][]rune, trailingNL, crlf bool, err error
 	if err != nil {
 		return nil, false, false, err
 	}
+	if !utf8.Valid(data) {
+		// []rune(l) weiter unten würde jedes ungültige Byte durch U+FFFD
+		// ersetzen; ein anschließendes Speichern würde das irreversibel
+		// zurückschreiben. Lieber gar nicht erst laden.
+		return nil, false, false, fmt.Errorf("%s ist keine gültige UTF-8-Textdatei", filename)
+	}
 	// UTF-8 BOM entfernen, falls vorhanden
 	s := strings.TrimPrefix(string(data), "\uFEFF")
 	trailingNL = strings.HasSuffix(s, "\n")

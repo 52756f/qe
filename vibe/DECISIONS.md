@@ -180,3 +180,23 @@
   approach itself was an agent-autonomous judgment call under those instructions,
   explicitly flagged for confirmation — **confirmed by the human 2026-09-05**
   ("yes, keep the socket restoration").
+
+---
+### D-007 — Trivial fix: UTF-8 data loss on load/save of non-UTF-8 files
+- **Date**: 2026-12-19 · **Type**: drift (trivial bug)
+- **Root cause**: `loadFile` (main.go) converted raw bytes via `string(data)` then
+  `[]rune(l)`; the latter silently replaces every invalid UTF-8 byte with U+FFFD.
+  `saveFile` then wrote that already-corrupted buffer back to disk via the atomic
+  write path — Latin-1/UTF-16 files were destroyed on a plain open+save, no warning.
+  Found via AUDIT_REPORT.md (Superhirn/DeepSeek audit, Befund Nr. 1, kritisch).
+- **Fix**: `loadFile` now calls `utf8.Valid(data)` right after `os.ReadFile` and
+  returns an error before any conversion happens, instead of a read-only mode or
+  any new Editor state. `main()`'s existing fatal-load-error path (main.go:790-793,
+  `err != nil && !os.IsNotExist(err)` → stderr + `os.Exit(1)`, same pattern as a
+  permission error) already handles it unchanged — zero architectural change.
+  BOM-sniffing to name the specific wrong encoding (also suggested in the audit) was
+  deliberately left out as a separate, non-minimal improvement.
+- **Regression test**: `TestLoadFileRejectsInvalidUTF8` (main_test.go) — writes a
+  Latin-1-encoded "café" to a temp file, asserts `loadFile` returns a non-nil,
+  non-`os.IsNotExist` error.
+- **Approved by**: human ("Ja, Trivial-Pfad, so machen")
