@@ -1121,3 +1121,71 @@ func TestDrawCombiningCluster(t *testing.T) {
 		t.Fatalf("cursor x = %d (visible=%v), want %d", cx, visible, gw+1)
 	}
 }
+
+// --- scrollWheel ---
+
+func TestScrollWheelMovesViewport(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, makeNumberedLines(20)...)
+	e.cursorY = 10
+	e.scrollY = 5
+	textHeight := 8 // sichtbar: Zeilen 5..12, Cursor bei 10 bleibt sichtbar
+
+	e.scrollWheel(-2, textHeight)
+	if e.scrollY != 3 {
+		t.Fatalf("scrollY = %d, want 3 after scrolling up by 2", e.scrollY)
+	}
+	if e.cursorY != 10 {
+		t.Fatalf("cursorY = %d, want unchanged 10 (cursor still inside view)", e.cursorY)
+	}
+
+	e.scrollWheel(4, textHeight)
+	if e.scrollY != 7 {
+		t.Fatalf("scrollY = %d, want 7 after scrolling down by 4 from 3", e.scrollY)
+	}
+}
+
+func TestScrollWheelClampsAtBufferEdges(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, makeNumberedLines(5)...)
+	e.cursorY = 0
+	e.scrollY = 0
+
+	e.scrollWheel(-3, 4)
+	if e.scrollY != 0 {
+		t.Fatalf("scrollY = %d, want 0 (must not go negative)", e.scrollY)
+	}
+
+	e.scrollWheel(100, 4)
+	if want := len(e.lines) - 1; e.scrollY != want {
+		t.Fatalf("scrollY = %d, want %d (must not scroll past the last line)", e.scrollY, want)
+	}
+}
+
+func TestScrollWheelDragsCursorBackIntoView(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, makeNumberedLines(20)...)
+	e.cursorY = 2
+	e.cursorX = 3
+	e.scrollY = 0
+	textHeight := 5 // sichtbar: Zeilen 0..4
+
+	e.scrollWheel(6, textHeight) // scrollY -> 6, sichtbar: 6..10 — Cursor (2) faellt raus
+	if e.scrollY != 6 {
+		t.Fatalf("scrollY = %d, want 6", e.scrollY)
+	}
+	if e.cursorY != 6 {
+		t.Fatalf("cursorY = %d, want 6 (dragged to the new top edge)", e.cursorY)
+	}
+	if e.cursorX > len(e.lines[e.cursorY]) {
+		t.Fatalf("cursorX = %d out of bounds for line %q", e.cursorX, string(e.lines[e.cursorY]))
+	}
+}
+
+func makeNumberedLines(n int) []string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = strings.Repeat("x", i%3)
+	}
+	return lines
+}

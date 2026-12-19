@@ -200,3 +200,29 @@
   Latin-1-encoded "café" to a temp file, asserts `loadFile` returns a non-nil,
   non-`os.IsNotExist` error.
 - **Approved by**: human ("Ja, Trivial-Pfad, so machen")
+
+---
+### D-008 — Bug fix: Mouse wheel scrolling does nothing
+- **Date**: 2026-12-19 · **Type**: drift
+- **Folder**: vibe/bugs/2026-12-19-mouse-wheel-scroll/
+- **Root cause**: `main()`'s `*tcell.EventMouse` dispatch only matched
+  `Button1`/`2`/`3`; `tcell.WheelUp`/`WheelDown` matched no branch and were
+  discarded, while `EnableMouse()` simultaneously blocked the terminal's own
+  native scrollback — the wheel had no effect in either direction. Found via
+  AUDIT_REPORT.md (Superhirn/DeepSeek audit, Befund Nr. 2, schwerwiegend).
+- **Files in scope**: main.go (const block, new `scrollWheel` method, two new
+  dispatch branches), main_test.go (3 new tests), README.md (mouse table)
+- **Fix approach**: new pure method `(e *Editor) scrollWheel(delta, textHeight int)`
+  moves `scrollY` by `wheelScrollLines` (new const, ±3), clamps it to the buffer's
+  bounds, and pulls `cursorY`/`cursorX` back into the newly visible window only
+  when the cursor would otherwise fall outside it — computed immediately so
+  `Draw()`'s own scroll-follows-cursor clamp (main.go:1375-1382, unchanged) doesn't
+  undo the scroll on the next frame. `textHeight` is passed in by the caller
+  rather than read from `e.screen`, keeping the method testable without any
+  `tcell.Screen` at all.
+- **CODEBASE.md update**: No — internal helper, not a new "service" grouping
+  (per BUG_PLAN.md §8)
+- **ARCHITECTURE.md update**: No — follows existing patterns exactly, nothing
+  new to document (per BUG_PLAN.md §9)
+- **Deviations from BUG_PLAN.md**: none
+- **Approved by**: human ("Ja, passt, mach den Fix mit Test")

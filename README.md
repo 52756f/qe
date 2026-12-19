@@ -51,6 +51,7 @@ Use `make install PREFIX=$HOME/.local` for a user-local installation.
 | Mouse drag | Select text (copied automatically on release) |
 | Right-click | Copy selection (or current line) |
 | Middle-click | Paste |
+| Mouse wheel | Scroll the view (cursor follows only if it would leave the screen) |
 | F8 | Delete line (or selection) |
 | Backspace / Delete | Delete character (or selection) |
 | Arrow keys | Move cursor |

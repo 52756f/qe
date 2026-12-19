@@ -12,6 +12,9 @@ developer, distributed via `go install`.
 
 ## Active work
 
+✅ Mausrad-Scrollen fehlt — fixed 2026-12-19 (4/4 ✅)
+   Quelle: AUDIT_REPORT.md Befund Nr. 2 (schwerwiegend) / Top-2 fehlende Funktion
+
 ✅ UTF-8-Datenverlust beim Öffnen/Speichern nicht-UTF-8-Dateien — fixed 2026-12-19 (3/3 ✅)
    Quelle: AUDIT_REPORT.md Befund Nr. 1 (kritisch, Datenverlust)
 
@@ -60,12 +63,21 @@ Baseline review ran 2026-09-05 instead (see `vibe/reviews/phase-1-review.md`):
 
 ## What just happened
 
-✅ Bug fixed: Nicht-UTF-8-Dateien (z.B. Latin-1, UTF-16) wurden beim Öffnen
-still über U+FFFD-Ersatzzeichen beschädigt und beim Speichern irreversibel
-in diesem Zustand zurückgeschrieben (AUDIT_REPORT.md, Befund Nr. 1).
-`loadFile` prüft jetzt `utf8.Valid(data)` und bricht mit Fehler ab, statt zu
-laden — main()'s bestehender fatal-load-error-Pfad (main.go:790-793) fängt
-das unverändert ab, kein neuer Code dafür nötig. Regression test
+✅ Bug fixed: Mausrad hatte keinerlei Wirkung — die Mouse-Dispatch-Kette in
+`main()` kannte nur `Button1`/`2`/`3`, `tcell.WheelUp`/`WheelDown` fielen
+durch und wurden verworfen, während `EnableMouse()` gleichzeitig das native
+Terminal-Scrollback blockierte (AUDIT_REPORT.md, Befund Nr. 2). Neue Methode
+`scrollWheel(delta, textHeight)` verschiebt `scrollY` um ±3 Zeilen, klemmt an
+den Puffergrenzen und zieht den Cursor nur mit, wenn er sonst den sichtbaren
+Bereich verlassen würde. 3 neue Tests, alle 64 Tests grün, Build/`go vet`
+sauber. README-Maustabelle ergänzt.
+
+✅ Bug fixed (2026-12-19): Nicht-UTF-8-Dateien (z.B. Latin-1, UTF-16) wurden
+beim Öffnen still über U+FFFD-Ersatzzeichen beschädigt und beim Speichern
+irreversibel in diesem Zustand zurückgeschrieben (AUDIT_REPORT.md, Befund
+Nr. 1). `loadFile` prüft jetzt `utf8.Valid(data)` und bricht mit Fehler ab,
+statt zu laden — main()'s bestehender fatal-load-error-Pfad (main.go:790-793)
+fängt das unverändert ab, kein neuer Code dafür nötig. Regression test
 `TestLoadFileRejectsInvalidUTF8`, alle 61 Tests grün, Build/`go vet` sauber.
 
 ## What's next

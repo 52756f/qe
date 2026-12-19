@@ -31,6 +31,7 @@ const (
 	maxUndoStates     = 1000
 	defaultFileMode   = 0644
 	statusBars        = 2 // obere und untere Statusleiste
+	wheelScrollLines  = 3 // Zeilen pro Mausrad-Schritt
 	statusMsgDuration = 3 * time.Second
 	clipboardTimeout  = 500 * time.Millisecond
 	osc52MaxBytes     = 74994
@@ -214,6 +215,26 @@ func (e *Editor) saveFile() error {
 // bufferEmpty meldet, ob der Puffer nur aus einer leeren Zeile besteht
 func (e *Editor) bufferEmpty() bool {
 	return len(e.lines) == 1 && len(e.lines[0]) == 0
+}
+
+// scrollWheel verschiebt die sichtbare Ansicht um delta Zeilen (Mausrad) und
+// zieht den Cursor nur mit, wenn er sonst den sichtbaren Bereich verlassen würde.
+func (e *Editor) scrollWheel(delta, textHeight int) {
+	e.scrollY += delta
+	if e.scrollY < 0 {
+		e.scrollY = 0
+	}
+	if maxScroll := len(e.lines) - 1; e.scrollY > maxScroll {
+		e.scrollY = maxScroll
+	}
+	if e.cursorY < e.scrollY {
+		e.cursorY = e.scrollY
+	} else if e.cursorY >= e.scrollY+textHeight {
+		e.cursorY = e.scrollY + textHeight - 1
+	}
+	if e.cursorX > len(e.lines[e.cursorY]) {
+		e.cursorX = len(e.lines[e.cursorY])
+	}
 }
 
 // writeFileAtomic schreibt über eine temporäre Datei und ersetzt das Ziel
@@ -922,6 +943,10 @@ func main() {
 				// Rechtsklick: Auswahl (oder aktuelle Zeile) kopieren
 				editor.dragActive = false
 				editor.copyToClipboard(false)
+			} else if ev.Buttons() == tcell.WheelUp {
+				editor.scrollWheel(-wheelScrollLines, height-statusBars)
+			} else if ev.Buttons() == tcell.WheelDown {
+				editor.scrollWheel(wheelScrollLines, height-statusBars)
 			} else if editor.dragActive {
 				editor.finishMouseSelection()
 			}
