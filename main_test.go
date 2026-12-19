@@ -1,0 +1,1111 @@
+package main
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+)
+
+func newTestEditor() *Editor {
+	return &Editor{
+		lines:           [][]rune{{}},
+		hadFinalNewline: true,
+	}
+}
+
+func linesToStrings(lines [][]rune) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = string(l)
+	}
+	return out
+}
+
+func setLines(e *Editor, lines ...string) {
+	e.lines = make([][]rune, len(lines))
+	for i, l := range lines {
+		e.lines[i] = []rune(l)
+	}
+}
+
+func assertLines(t *testing.T, e *Editor, want ...string) {
+	t.Helper()
+	got := linesToStrings(e.lines)
+	if len(got) != len(want) {
+		t.Fatalf("line count = %d, want %d (got %#v)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("line %d = %q, want %q (all lines: %#v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+func keyEvent(key tcell.Key, r rune) *tcell.EventKey {
+	return tcell.NewEventKey(key, r, tcell.ModNone)
+}
+
+// --- selBounds / isInSelection ---
+
+func TestSelBoundsAnchorBeforeCursor(t *testing.T) {
+	e := newTestEditor()
+	e.selAnchorY, e.selAnchorX = 0, 0
+	e.cursorY, e.cursorX = 0, 5
+	sy, sx, ey, ex := e.selBounds()
+	if sy != 0 || sx != 0 || ey != 0 || ex != 5 {
+		t.Fatalf("selBounds() = (%d,%d,%d,%d), want (0,0,0,5)", sy, sx, ey, ex)
+	}
+}
+
+func TestSelBoundsAnchorAfterCursor(t *testing.T) {
+	e := newTestEditor()
+	e.selAnchorY, e.selAnchorX = 1, 2
+	e.cursorY, e.cursorX = 0, 5
+	sy, sx, ey, ex := e.selBounds()
+	if sy != 0 || sx != 5 || ey != 1 || ex != 2 {
+		t.Fatalf("selBounds() = (%d,%d,%d,%d), want (0,5,1,2) — cursor should become start when it precedes the anchor", sy, sx, ey, ex)
+	}
+}
+
+func TestSelBoundsSameLineAnchorAfterCursor(t *testing.T) {
+	e := newTestEditor()
+	e.selAnchorY, e.selAnchorX = 0, 5
+	e.cursorY, e.cursorX = 0, 2
+	sy, sx, ey, ex := e.selBounds()
+	if sy != 0 || sx != 2 || ey != 0 || ex != 5 {
+		t.Fatalf("selBounds() = (%d,%d,%d,%d), want (0,2,0,5)", sy, sx, ey, ex)
+	}
+}
+
+func TestSelBoundsDegenerate(t *testing.T) {
+	e := newTestEditor()
+	e.selAnchorY, e.selAnchorX = 3, 4
+	e.cursorY, e.cursorX = 3, 4
+	sy, sx, ey, ex := e.selBounds()
+	if sy != 3 || sx != 4 || ey != 3 || ex != 4 {
+		t.Fatalf("selBounds() = (%d,%d,%d,%d), want (3,4,3,4) for a zero-width selection", sy, sx, ey, ex)
+	}
+}
+
+func TestIsInSelectionMultiLine(t *testing.T) {
+	e := newTestEditor()
+	// Selection spans (0,3) to (2,1)
+	e.selAnchorY, e.selAnchorX = 0, 3
+	e.cursorY, e.cursorX = 2, 1
+
+	cases := []struct {
+		y, x int
+		want bool
+		desc string
+	}{
+		{0, 2, false, "before start column on start line"},
+		{0, 3, true, "exactly at start (inclusive)"},
+		{0, 100, true, "past start column, still on start line"},
+		{1, 0, true, "middle line, any column"},
+		{1, 9999, true, "middle line, far column"},
+		{2, 0, true, "before end column on end line"},
+		{2, 1, false, "exactly at end column (exclusive)"},
+		{2, 2, false, "past end column on end line"},
+		{3, 0, false, "line beyond selection"},
+		{-1, 0, false, "line before selection"},
+	}
+	for _, c := range cases {
+		got := e.isInSelection(c.y, c.x)
+		if got != c.want {
+			t.Errorf("isInSelection(%d,%d) = %v, want %v (%s)", c.y, c.x, got, c.want, c.desc)
+		}
+	}
+}
+
+// --- searchFrom ---
+
+func TestSearchFromForwardMatch(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "hello world", "goodbye world", "hello again")
+	ok := e.searchFrom("world", 0, 0)
+	if !ok {
+		t.Fatal("searchFrom() = false, want true")
+	}
+	if e.cursorY != 0 || e.cursorX != 6 {
+		t.Fatalf("cursor = (%d,%d), want (0,6)", e.cursorY, e.cursorX)
+	}
+}
+
+func TestSearchFromWrapsAround(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "hello world", "goodbye world", "nothing here")
+	// Start searching from the last line — the only matches are on lines 0 and 1,
+	// both before the start point, so this must wrap around.
+	ok := e.searchFrom("world", 2, 0)
+	if !ok {
+		t.Fatal("searchFrom() = false, want true (should wrap around to line 0)")
+	}
+	if e.cursorY != 0 || e.cursorX != 6 {
+		t.Fatalf("cursor = (%d,%d), want (0,6) after wraparound", e.cursorY, e.cursorX)
+	}
+}
+
+func TestSearchFromNoMatch(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "hello world", "goodbye world")
+	startY, startX := 0, 0
+	e.cursorY, e.cursorX = startY, startX
+	ok := e.searchFrom("nonexistent", startY, startX)
+	if ok {
+		t.Fatal("searchFrom() = true, want false for a term that doesn't exist")
+	}
+	if e.cursorY != startY || e.cursorX != startX {
+		t.Fatalf("cursor moved to (%d,%d) despite no match — should stay put", e.cursorY, e.cursorX)
+	}
+}
+
+func TestSearchFromAdvancesPastCurrentMatch(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "aa aa aa")
+	// Searching from just after the first match's start should find the second.
+	ok := e.searchFrom("aa", 0, 1)
+	if !ok {
+		t.Fatal("searchFrom() = false, want true")
+	}
+	if e.cursorX != 3 {
+		t.Fatalf("cursorX = %d, want 3 (second occurrence)", e.cursorX)
+	}
+}
+
+// --- loadFile ---
+
+func writeTempFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.txt")
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write temp file: %v", err)
+	}
+	return path
+}
+
+func TestLoadFileTrailingNewline(t *testing.T) {
+	path := writeTempFile(t, "line1\nline2\n")
+	lines, trailingNL, _, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile() error = %v", err)
+	}
+	if !trailingNL {
+		t.Error("trailingNL = false, want true")
+	}
+	if got := linesToStrings(lines); len(got) != 2 || got[0] != "line1" || got[1] != "line2" {
+		t.Fatalf("lines = %#v, want [line1 line2]", got)
+	}
+}
+
+func TestLoadFileNoTrailingNewline(t *testing.T) {
+	path := writeTempFile(t, "line1\nline2")
+	lines, trailingNL, _, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile() error = %v", err)
+	}
+	if trailingNL {
+		t.Error("trailingNL = true, want false")
+	}
+	if got := linesToStrings(lines); len(got) != 2 || got[0] != "line1" || got[1] != "line2" {
+		t.Fatalf("lines = %#v, want [line1 line2]", got)
+	}
+}
+
+func TestLoadFileStripsBOM(t *testing.T) {
+	path := writeTempFile(t, "\ufeffhello\n")
+	lines, trailingNL, _, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile() error = %v", err)
+	}
+	if !trailingNL {
+		t.Error("trailingNL = false, want true")
+	}
+	if got := linesToStrings(lines); len(got) != 1 || got[0] != "hello" {
+		t.Fatalf("lines = %#v, want [hello] (BOM should be stripped)", got)
+	}
+}
+
+func TestLoadFileNormalizesCRLF(t *testing.T) {
+	path := writeTempFile(t, "line1\r\nline2\r\n")
+	lines, trailingNL, crlf, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile() error = %v", err)
+	}
+	if !trailingNL {
+		t.Error("trailingNL = false, want true")
+	}
+	if !crlf {
+		t.Error("crlf = false, want true")
+	}
+	if got := linesToStrings(lines); len(got) != 2 || got[0] != "line1" || got[1] != "line2" {
+		t.Fatalf("lines = %#v, want [line1 line2] (CRLF should normalize to LF)", got)
+	}
+}
+
+func TestLoadFileEmptyFile(t *testing.T) {
+	path := writeTempFile(t, "")
+	lines, trailingNL, _, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile() error = %v", err)
+	}
+	if trailingNL {
+		t.Error("trailingNL = true, want false for an empty file")
+	}
+	if len(lines) != 1 || len(lines[0]) != 0 {
+		t.Fatalf("lines = %#v, want a single empty line", linesToStrings(lines))
+	}
+}
+
+// --- saveFile round trip ---
+
+func TestSaveFilePreservesTrailingNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "a", "b")
+	e.hadFinalNewline = true
+	if err := e.saveFile(); err != nil {
+		t.Fatalf("saveFile() error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read back saved file: %v", err)
+	}
+	if string(data) != "a\nb\n" {
+		t.Fatalf("saved content = %q, want %q", data, "a\nb\n")
+	}
+}
+
+func TestSaveFileOmitsTrailingNewlineWhenAbsentOnLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "a", "b")
+	e.hadFinalNewline = false
+	if err := e.saveFile(); err != nil {
+		t.Fatalf("saveFile() error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read back saved file: %v", err)
+	}
+	if string(data) != "a\nb" {
+		t.Fatalf("saved content = %q, want %q", data, "a\nb")
+	}
+}
+
+// --- undo grouping (regression test for RFX-P1-001 / D-003) ---
+
+func TestUndoGroupsConsecutiveRunesIntoOneStep(t *testing.T) {
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'c'))
+	assertLines(t, e, "abc")
+
+	if len(e.undoStack) != 1 {
+		t.Fatalf("undoStack has %d entries after 3 consecutive runes, want 1 (they should share one snapshot)", len(e.undoStack))
+	}
+
+	e.applyUndo()
+	assertLines(t, e, "")
+}
+
+func TestTabAfterTypingGetsItsOwnUndoStep(t *testing.T) {
+	// Regression test for RFX-P1-001 / D-003: Tab must not be folded into the
+	// undo snapshot of the immediately preceding rune-insert run.
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'c'))
+	e.HandleEvent(keyEvent(tcell.KeyTab, ' '))
+
+	if len(e.undoStack) != 2 {
+		t.Fatalf("undoStack has %d entries after runes+Tab, want 2 (one for the rune run, one for Tab)", len(e.undoStack))
+	}
+
+	// Undoing once should revert only the Tab, leaving "abc" — not revert
+	// the runes as well.
+	e.applyUndo()
+	assertLines(t, e, "abc")
+
+	// A second undo should revert the rune run, leaving an empty buffer.
+	e.applyUndo()
+	assertLines(t, e, "")
+}
+
+func TestUndoStackCapped(t *testing.T) {
+	e := newTestEditor()
+	for i := 0; i < maxUndoStates+50; i++ {
+		e.HandleEvent(keyEvent(tcell.KeyTab, ' '))
+	}
+	if len(e.undoStack) != maxUndoStates {
+		t.Fatalf("undoStack has %d entries, want it capped at %d", len(e.undoStack), maxUndoStates)
+	}
+}
+
+// --- clipboard: QE_CLIPBOARD_SOCKET regression test (RFX-CB-002 / D-005) ---
+
+func TestWriteClipboardUsesSocketWhenSet(t *testing.T) {
+	// Regression test for RFX-CB-002: the Perl/VTE Unix-socket clipboard bridge
+	// (present in git history, briefly dropped from an uncommitted refactor that
+	// introduced glippy) must take priority over glippy and the shell fallbacks.
+	_, received := startClipboardSocket(t)
+
+	e := newTestEditor()
+	e.clipboard = [][]rune{[]rune("hello via socket")}
+	e.writeClipboard()
+
+	select {
+	case got := <-received:
+		if got != "hello via socket" {
+			t.Fatalf("socket received %q, want %q", got, "hello via socket")
+		}
+		if !e.clipboardSynced {
+			t.Fatal("clipboardSynced = false after a successful socket write")
+		}
+		if e.statusMsg != "Kopiert" {
+			t.Fatalf("statusMsg = %q, want %q", e.statusMsg, "Kopiert")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for writeClipboard to write to QE_CLIPBOARD_SOCKET")
+	}
+}
+
+func startClipboardSocket(t *testing.T) (string, <-chan string) {
+	t.Helper()
+	sockPath := filepath.Join(t.TempDir(), "qe-clip.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("failed to listen on unix socket: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	received := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 64*1024)
+		n, _ := conn.Read(buf)
+		received <- string(buf[:n])
+	}()
+
+	t.Setenv("QE_CLIPBOARD_MODE", "native")
+	t.Setenv("QE_CLIPBOARD_SOCKET", sockPath)
+	return sockPath, received
+}
+
+func TestCopyToClipboardSelectionKeepsSelection(t *testing.T) {
+	_, received := startClipboardSocket(t)
+	e := newTestEditor()
+	setLines(e, "abcd", "ef")
+	e.selActive = true
+	e.selAnchorX, e.selAnchorY = 1, 0
+	e.cursorX, e.cursorY = 2, 1
+
+	e.copyToClipboard(false)
+
+	select {
+	case got := <-received:
+		if got != "bcd\nef" {
+			t.Fatalf("socket received %q, want %q", got, "bcd\nef")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for copied selection")
+	}
+	if !e.selActive {
+		t.Fatal("selActive = false, want the selection to stay highlighted")
+	}
+}
+
+func TestFinishMouseSelectionCopies(t *testing.T) {
+	_, received := startClipboardSocket(t)
+	e := newTestEditor()
+	setLines(e, "abc")
+	e.selActive = true
+	e.selAnchorX, e.selAnchorY = 0, 0
+	e.cursorX, e.cursorY = 2, 0
+	e.dragActive = true
+
+	e.finishMouseSelection()
+
+	select {
+	case got := <-received:
+		if got != "ab" {
+			t.Fatalf("socket received %q, want %q", got, "ab")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for mouse selection copy")
+	}
+	if e.dragActive {
+		t.Fatal("dragActive = true after finishing the selection")
+	}
+	if !e.selActive {
+		t.Fatal("selActive = false, want the selection to stay highlighted")
+	}
+}
+
+func TestFinishMouseSelectionClickClearsSelection(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abc")
+	e.selActive = true
+	e.selAnchorX, e.selAnchorY = 1, 0
+	e.cursorX, e.cursorY = 1, 0
+	e.dragActive = true
+
+	e.finishMouseSelection()
+	if e.selActive {
+		t.Fatal("selActive = true after a click without dragging")
+	}
+}
+
+func TestOSC52Sequence(t *testing.T) {
+	if got, want := osc52Sequence("hi", false), "\x1b]52;c;aGk=\x07"; got != want {
+		t.Fatalf("osc52Sequence(no tmux) = %q, want %q", got, want)
+	}
+	if got, want := osc52Sequence("hi", true), "\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\"; got != want {
+		t.Fatalf("osc52Sequence(tmux) = %q, want %q", got, want)
+	}
+}
+
+func TestPreferOSC52(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SSH_CLIENT", "")
+	t.Setenv("SSH_TTY", "")
+	t.Setenv("QE_CLIPBOARD_MODE", "")
+	if preferOSC52() {
+		t.Fatal("preferOSC52() = true for a local session")
+	}
+
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 1234 10.0.0.2 22")
+	if !preferOSC52() {
+		t.Fatal("preferOSC52() = false for an SSH session")
+	}
+
+	t.Setenv("QE_CLIPBOARD_MODE", "native")
+	if preferOSC52() {
+		t.Fatal("preferOSC52() = true despite QE_CLIPBOARD_MODE=native")
+	}
+
+	t.Setenv("QE_CLIPBOARD_MODE", "osc52")
+	if !preferOSC52() {
+		t.Fatal("preferOSC52() = false despite QE_CLIPBOARD_MODE=osc52")
+	}
+}
+
+func TestWriteOSC52ClipboardRejectsOversizedPayload(t *testing.T) {
+	err := writeOSC52Clipboard(strings.Repeat("x", osc52MaxBytes+1))
+	if err == nil {
+		t.Fatal("writeOSC52Clipboard() = nil, want an error for an oversized payload")
+	}
+}
+
+// --- status message (RFX-CB-001 / RFX-CB-003) ---
+
+func TestSetStatusMsg(t *testing.T) {
+	e := newTestEditor()
+	before := time.Now()
+	e.setStatusMsg("test message")
+	if e.statusMsg != "test message" {
+		t.Fatalf("statusMsg = %q, want %q", e.statusMsg, "test message")
+	}
+	if e.statusMsgTime.Before(before) {
+		t.Fatal("statusMsgTime was not updated to the current time")
+	}
+}
+
+func TestVersionLabel(t *testing.T) {
+	old := buildNumber
+	t.Cleanup(func() { buildNumber = old })
+
+	buildNumber = ""
+	if got := versionLabel(); got != version {
+		t.Fatalf("versionLabel() = %q, want %q", got, version)
+	}
+	buildNumber = "7"
+	if got := versionLabel(); got != version+" (build 7)" {
+		t.Fatalf("versionLabel() = %q, want %q", got, version+" (build 7)")
+	}
+}
+
+// --- searchFrom: Unicode (Regressionsschutz für Byte-/Runen-Offsets) ---
+
+func TestSearchFromMultibyteMatchPositions(t *testing.T) {
+	cases := []struct {
+		name          string
+		line          string
+		term          string
+		startX, wantX int
+	}{
+		{"emoji before match", "😀a", "a", 0, 1},
+		{"accent before match", "éabc", "b", 0, 2},
+		{"start after emoji", "😀a😀b", "b", 2, 3},
+		{"multibyte search term", "xé😀y", "😀", 0, 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTestEditor()
+			setLines(e, c.line)
+			if !e.searchFrom(c.term, 0, c.startX) {
+				t.Fatalf("searchFrom(%q) = false, want true", c.term)
+			}
+			if e.cursorX != c.wantX {
+				t.Fatalf("cursorX = %d, want %d (rune index)", e.cursorX, c.wantX)
+			}
+		})
+	}
+}
+
+func TestSearchFromMultibyteThenEditDoesNotPanic(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "😀a")
+	if !e.searchFrom("a", 0, 0) {
+		t.Fatal("searchFrom() = false, want true")
+	}
+	// Vor dem Fix stand cursorX hier auf 4 (Byte-Offset) statt 1 und der
+	// folgende Edit löste eine Slice-Bounds-Panic aus.
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'x'))
+	assertLines(t, e, "😀xa")
+}
+
+func TestSearchFromEmojiThenBackspaceDoesNotPanic(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "😀😀")
+	if !e.searchFrom("😀", 0, 1) {
+		t.Fatal("searchFrom() = false, want true")
+	}
+	e.HandleEvent(keyEvent(tcell.KeyBackspace, 0))
+	assertLines(t, e, "😀")
+}
+
+// --- saveFile: Fehlerbehandlung ---
+
+func TestSaveFileWithoutFilenameReturnsError(t *testing.T) {
+	e := newTestEditor()
+	if err := e.saveFile(); err == nil {
+		t.Fatal("saveFile() error = nil, want an error when no filename is set")
+	}
+}
+
+func TestSaveWithStatusReportsError(t *testing.T) {
+	e := newTestEditor()
+	e.filename = filepath.Join(t.TempDir(), "missing", "out.txt")
+	if err := e.saveWithStatus(); err == nil {
+		t.Fatal("saveWithStatus() error = nil, want an error")
+	}
+	if e.statusMsg == "" {
+		t.Fatal("statusMsg is empty, want a save error message")
+	}
+}
+
+func TestSaveExitPromptDoesNotExitOnSaveError(t *testing.T) {
+	e := newTestEditor()
+	e.filename = filepath.Join(t.TempDir(), "missing", "out.txt")
+	e.dirty = true
+	e.prompt = promptSaveExit
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyRune, 'j')); exit {
+		t.Fatal("HandlePrompt() = true, want false so the editor stays open")
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone after a failed save", e.prompt)
+	}
+	if e.exitAfterSave {
+		t.Fatal("exitAfterSave = true after a failed save")
+	}
+	if e.statusMsg == "" {
+		t.Fatal("statusMsg is empty, want a save error message")
+	}
+}
+
+func TestSaveExitPromptExitsOnSuccessfulSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "hello")
+	e.dirty = true
+	e.prompt = promptSaveExit
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyRune, 'j')); !exit {
+		t.Fatal("HandlePrompt() = false, want true after a successful save")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read saved file: %v", err)
+	}
+	if string(data) != "hello\n" {
+		t.Fatalf("saved content = %q, want %q", data, "hello\n")
+	}
+	if e.dirty {
+		t.Fatal("dirty = true after a successful save")
+	}
+}
+
+func TestSaveAsPromptDoesNotExitOnSaveError(t *testing.T) {
+	e := newTestEditor()
+	e.prompt = promptSaveAs
+	e.promptInput = []rune(filepath.Join(t.TempDir(), "missing", "out.txt"))
+	e.exitAfterSave = true
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyEnter, 0)); exit {
+		t.Fatal("HandlePrompt() = true, want false so the editor stays open")
+	}
+	if e.exitAfterSave {
+		t.Fatal("exitAfterSave = true after a failed Save As")
+	}
+	if e.prompt != promptNone {
+		t.Fatalf("prompt = %v, want promptNone after a failed Save As", e.prompt)
+	}
+	if e.statusMsg == "" {
+		t.Fatal("statusMsg is empty, want a save error message")
+	}
+}
+
+func TestSaveAsPromptExitsOnSuccessfulSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+	e := newTestEditor()
+	setLines(e, "hello")
+	e.prompt = promptSaveAs
+	e.promptInput = []rune(path)
+	e.exitAfterSave = true
+
+	if exit := e.HandlePrompt(keyEvent(tcell.KeyEnter, 0)); !exit {
+		t.Fatal("HandlePrompt() = false, want true after a successful Save As")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read saved file: %v", err)
+	}
+	if string(data) != "hello\n" {
+		t.Fatalf("saved content = %q, want %q", data, "hello\n")
+	}
+}
+
+// --- atomisches Speichern ---
+
+func TestSaveFilePreservesMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mode.txt")
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "new")
+	if err := e.saveFile(); err != nil {
+		t.Fatalf("saveFile() error = %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("mode = %o, want 600", got)
+	}
+}
+
+func TestSaveFileKeepsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	link := filepath.Join(dir, "link.txt")
+	if err := os.WriteFile(target, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	e := newTestEditor()
+	e.filename = link
+	setLines(e, "new")
+	if err := e.saveFile(); err != nil {
+		t.Fatalf("saveFile() error = %v", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("saveFile() replaced the symlink with a regular file")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "new\n" {
+		t.Fatalf("target content = %q, want %q", data, "new\n")
+	}
+}
+
+func TestSaveFileLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.txt")
+	e := newTestEditor()
+	e.filename = path
+	setLines(e, "hello")
+	if err := e.saveFile(); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".out.txt.qe-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("temporary files left behind: %v", matches)
+	}
+}
+
+func TestSaveFilePreservesCRLF(t *testing.T) {
+	e := newTestEditor()
+	e.filename = filepath.Join(t.TempDir(), "crlf.txt")
+	e.crlf = true
+	setLines(e, "a", "b")
+	if err := e.saveFile(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(e.filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "a\r\nb\r\n" {
+		t.Fatalf("saved content = %q, want %q", data, "a\r\nb\r\n")
+	}
+}
+
+func TestSaveNewEmptyFileStaysEmpty(t *testing.T) {
+	e := newTestEditor()
+	e.filename = filepath.Join(t.TempDir(), "empty.txt")
+	e.newFile = true
+	if err := e.saveFile(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(e.filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("saved empty file content = %q, want empty", data)
+	}
+	if e.newFile {
+		t.Fatal("newFile = true after a successful save")
+	}
+}
+
+// --- Undo: Gruppierung, No-Ops, Speicherbudget, Dirty-Status ---
+
+func TestUndoGroupingResetsOnCursorMovement(t *testing.T) {
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRight, 0))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	if len(e.undoStack) != 2 {
+		t.Fatalf("undoStack has %d entries after a<Right>b, want 2", len(e.undoStack))
+	}
+	e.applyUndo()
+	assertLines(t, e, "a")
+}
+
+func TestNoopEditsDoNotPushUndo(t *testing.T) {
+	e := newTestEditor()
+	for i := 0; i < 3; i++ {
+		e.HandleEvent(keyEvent(tcell.KeyBackspace, 0))
+		e.HandleEvent(keyEvent(tcell.KeyDelete, 0))
+		e.HandleEvent(keyEvent(tcell.KeyF8, 0))
+	}
+	if len(e.undoStack) != 0 {
+		t.Fatalf("undoStack has %d entries after no-op edits, want 0", len(e.undoStack))
+	}
+}
+
+func TestUndoBytesTrackedAndReleased(t *testing.T) {
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	if e.undoBytes <= 0 {
+		t.Fatal("undoBytes = 0 after pushUndo(), want a positive estimate")
+	}
+	e.applyUndo()
+	if e.undoBytes != 0 {
+		t.Fatalf("undoBytes = %d after applyUndo(), want 0", e.undoBytes)
+	}
+}
+
+func TestUndoByteBudgetEvictsOldest(t *testing.T) {
+	oldLimit := maxUndoBytes
+	maxUndoBytes = 200
+	t.Cleanup(func() { maxUndoBytes = oldLimit })
+
+	e := newTestEditor()
+	for i := 0; i < 20; i++ {
+		e.pushUndo()
+	}
+	if e.undoBytes > maxUndoBytes {
+		t.Fatalf("undoBytes = %d, want <= %d", e.undoBytes, maxUndoBytes)
+	}
+	if len(e.undoStack) == 0 || len(e.undoStack) >= 20 {
+		t.Fatalf("undoStack has %d entries, want a reduced non-empty history", len(e.undoStack))
+	}
+}
+
+func TestUndoRestoresDirtyFlag(t *testing.T) {
+	e := newTestEditor()
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	if !e.dirty {
+		t.Fatal("dirty = false after an edit")
+	}
+	e.applyUndo()
+	if e.dirty {
+		t.Fatal("dirty = true after undoing back to the clean state")
+	}
+}
+
+func TestUndoAfterSaveRestoresDirtyState(t *testing.T) {
+	e := newTestEditor()
+	e.filename = filepath.Join(t.TempDir(), "undo.txt")
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'c'))
+	if err := e.saveFile(); err != nil {
+		t.Fatal(err)
+	}
+	if e.dirty {
+		t.Fatal("dirty = true after a successful save")
+	}
+
+	e.applyUndo()
+	assertLines(t, e, "")
+	if !e.dirty {
+		t.Fatal("dirty = false after undoing away from the saved content")
+	}
+}
+
+func TestUndoBackToSavedContentClearsDirty(t *testing.T) {
+	e := newTestEditor()
+	e.filename = filepath.Join(t.TempDir(), "undo.txt")
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'a'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'b'))
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'c'))
+	if err := e.saveFile(); err != nil {
+		t.Fatal(err)
+	}
+	e.HandleEvent(keyEvent(tcell.KeyRune, 'd'))
+	if !e.dirty {
+		t.Fatal("dirty = false after editing past the saved state")
+	}
+
+	e.applyUndo()
+	assertLines(t, e, "abc")
+	if e.dirty {
+		t.Fatal("dirty = true after undoing back to the saved content")
+	}
+}
+
+func TestF8DeletesSelection(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abc", "def")
+	e.selActive = true
+	e.selAnchorX, e.selAnchorY = 0, 0
+	e.cursorX, e.cursorY = 0, 1
+
+	e.HandleEvent(keyEvent(tcell.KeyF8, 0))
+	assertLines(t, e, "def")
+	if e.cursorX != 0 || e.cursorY != 0 {
+		t.Fatalf("cursor = (%d,%d), want (0,0)", e.cursorX, e.cursorY)
+	}
+}
+
+// --- Einfügen ---
+
+func TestPasteSingleLine(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abc")
+	e.cursorX = 1
+	e.pasteClipboard([][]rune{[]rune("XY")})
+	assertLines(t, e, "aXYbc")
+	if e.cursorX != 3 {
+		t.Fatalf("cursorX = %d, want 3", e.cursorX)
+	}
+}
+
+func TestPasteMultiLine(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "ab", "cd")
+	e.cursorX = 1
+	e.pasteClipboard([][]rune{[]rune("X"), []rune("Y")})
+	assertLines(t, e, "aX", "Yb", "cd")
+	if e.cursorX != 1 || e.cursorY != 1 {
+		t.Fatalf("cursor = (%d,%d), want (1,1)", e.cursorX, e.cursorY)
+	}
+}
+
+func TestPasteReplacesSelection(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abcd")
+	e.selActive = true
+	e.selAnchorX, e.selAnchorY = 1, 0
+	e.cursorX, e.cursorY = 3, 0
+
+	e.pasteClipboard([][]rune{[]rune("XY")})
+	assertLines(t, e, "aXYd")
+	if e.selActive {
+		t.Fatal("selActive = true after paste")
+	}
+}
+
+func TestPasteEmptyClipboardIsNoop(t *testing.T) {
+	e := newTestEditor()
+	setLines(e, "abc")
+	e.cursorX = 1
+	e.pasteClipboard([][]rune{{}})
+	assertLines(t, e, "abc")
+	if len(e.undoStack) != 0 {
+		t.Fatalf("undoStack has %d entries after empty paste, want 0", len(e.undoStack))
+	}
+}
+
+// --- Unicode-Rendering ---
+
+func TestGraphemeCellWidth(t *testing.T) {
+	cases := []struct {
+		text string
+		col  int
+		want int
+	}{
+		{"a", 0, 1},
+		{"😀", 0, 2},
+		{"\t", 0, 4},
+		{"\t", 1, 3},
+		{"\t", 4, 4},
+		{"e\u0301", 0, 1},
+	}
+	for _, c := range cases {
+		if got := graphemeCellWidth(c.text, c.col); got != c.want {
+			t.Errorf("graphemeCellWidth(%q, %d) = %d, want %d", c.text, c.col, got, c.want)
+		}
+	}
+}
+
+func TestCellColumnAt(t *testing.T) {
+	cases := []struct {
+		line    string
+		runeIdx int
+		want    int
+	}{
+		{"abc", 0, 0},
+		{"abc", 2, 2},
+		{"abc", 3, 3},
+		{"😀a", 0, 0},
+		{"😀a", 1, 2},
+		{"😀a", 2, 3},
+		{"a\tb", 1, 1},
+		{"a\tb", 2, 4},
+		{"a\tb", 3, 5},
+	}
+	for _, c := range cases {
+		if got := cellColumnAt([]rune(c.line), c.runeIdx); got != c.want {
+			t.Errorf("cellColumnAt(%q, %d) = %d, want %d", c.line, c.runeIdx, got, c.want)
+		}
+	}
+}
+
+func TestRuneIndexAtCell(t *testing.T) {
+	cases := []struct {
+		line   string
+		target int
+		want   int
+	}{
+		{"abc", 0, 0},
+		{"abc", 2, 2},
+		{"abc", 3, 3},
+		{"abc", 99, 3},
+		{"😀a", 0, 0},
+		{"😀a", 1, 0},
+		{"😀a", 2, 1},
+		{"a\tb", 1, 1},
+		{"a\tb", 3, 1},
+		{"a\tb", 4, 2},
+	}
+	for _, c := range cases {
+		if got := runeIndexAtCell([]rune(c.line), c.target); got != c.want {
+			t.Errorf("runeIndexAtCell(%q, %d) = %d, want %d", c.line, c.target, got, c.want)
+		}
+	}
+}
+
+func newSimEditor(t *testing.T, lines ...string) (*Editor, tcell.SimulationScreen, int) {
+	t.Helper()
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatalf("simulation screen init failed: %v", err)
+	}
+	screen.SetSize(40, 10)
+	t.Cleanup(screen.Fini)
+
+	e := newTestEditor()
+	e.screen = screen
+	setLines(e, lines...)
+	e.hlDirty = false
+	return e, screen, calcGutterWidth(len(lines))
+}
+
+func TestDrawWideRuneUsesTwoCells(t *testing.T) {
+	e, screen, gw := newSimEditor(t, "😀a")
+	e.cursorX = 2
+	e.Draw()
+	screen.Show()
+
+	cells, width, _ := screen.GetContents()
+	cell := func(x, y int) string { return string(cells[y*width+x].Runes) }
+	if got := cell(gw, 1); got != "😀" {
+		t.Fatalf("cell(gw,1) = %q, want %q", got, "😀")
+	}
+	if got := cell(gw+2, 1); got != "a" {
+		t.Fatalf("cell(gw+2,1) = %q, want %q", got, "a")
+	}
+	cx, cy, visible := screen.GetCursor()
+	if !visible || cx != gw+3 || cy != 1 {
+		t.Fatalf("cursor = (%d,%d,%v), want (%d,1,true)", cx, cy, visible, gw+3)
+	}
+}
+
+func TestDrawExpandsTabs(t *testing.T) {
+	e, screen, gw := newSimEditor(t, "\tb")
+	e.Draw()
+	screen.Show()
+
+	cells, width, _ := screen.GetContents()
+	cell := func(x, y int) string { return string(cells[y*width+x].Runes) }
+	for i := 0; i < tabWidth; i++ {
+		if got := cell(gw+i, 1); got != " " {
+			t.Fatalf("tab cell %d = %q, want a space", i, got)
+		}
+	}
+	if got := cell(gw+tabWidth, 1); got != "b" {
+		t.Fatalf("cell after tab = %q, want %q", got, "b")
+	}
+}
+
+func TestDrawCombiningCluster(t *testing.T) {
+	e, screen, gw := newSimEditor(t, "e\u0301x")
+	e.cursorX = 2
+	e.Draw()
+	screen.Show()
+
+	cells, width, _ := screen.GetContents()
+	cell := func(x, y int) string { return string(cells[y*width+x].Runes) }
+	if got := cell(gw, 1); got != "e\u0301" {
+		t.Fatalf("cluster cell = %q, want %q", got, "e\u0301")
+	}
+	if got := cell(gw+1, 1); got != "x" {
+		t.Fatalf("cell after cluster = %q, want %q", got, "x")
+	}
+	cx, _, visible := screen.GetCursor()
+	if !visible || cx != gw+1 {
+		t.Fatalf("cursor x = %d (visible=%v), want %d", cx, visible, gw+1)
+	}
+}

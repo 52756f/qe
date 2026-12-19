@@ -1,23 +1,47 @@
 package main
 
 import (
+	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
+	"hash/fnv"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/f1bonacc1/glippy"
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/uniseg"
 )
 
-const version = "0.4.0"
+const (
+	version           = "0.4.0"
+	tabWidth          = 4
+	highlightDebounce = 100 * time.Millisecond
+	maxUndoStates     = 1000
+	defaultFileMode   = 0644
+	statusBars        = 2 // obere und untere Statusleiste
+	statusMsgDuration = 3 * time.Second
+	clipboardTimeout  = 500 * time.Millisecond
+	osc52MaxBytes     = 74994
+)
 
-const tabWidth = 4
+// buildNumber wird beim Bauen per
+// -ldflags "-X main.buildNumber=N" gesetzt.
+var buildNumber = ""
 
-const highlightDebounce = 100 * time.Millisecond
+// maxUndoBytes begrenzt den geschätzten Speicherbedarf der Undo-Historie.
+var maxUndoBytes = 64 << 20
 
 type undoState struct {
 	lines   [][]rune
@@ -27,37 +51,65 @@ type undoState struct {
 
 type promptKind int
 
+// redrawEvent löst ein Neuzeichnen ohne Tastatureingabe aus (Debounce/Status).
+type redrawEvent struct{}
+
+func (redrawEvent) When() time.Time { return time.Now() }
+
+// versionLabel liefert die Versionszeile inklusive Build-Nummer.
+func versionLabel() string {
+	if buildNumber == "" {
+		return version
+	}
+	return version + " (build " + buildNumber + ")"
+}
+
 const (
 	promptNone     promptKind = iota
-	promptFilename            // Strg+S ohne Dateiname
 	promptSaveExit            // Strg+X mit ungespeichertem Inhalt
 	promptSearch              // Strg+F Suche
-	promptSaveAs              // F12 Speichern unter
+	promptSaveAs              // Strg+W Speichern unter
 )
 
 // Editor repräsentiert den Zustand unseres Texteditors
 type Editor struct {
-	screen        tcell.Screen
-	lines         [][]rune // Der Text, gespeichert als Slice von Zeilen (Runen)
-	cursorX       int      // Aktuelle Cursor-Spalte
-	cursorY       int      // Aktuelle Cursor-Zeile
-	scrollY       int      // Erste sichtbare Zeile (vertikales Scrollen)
-	filename      string   // Geöffnete Datei (leer wenn keine)
-	dirty         bool     // Ungespeicherte Änderungen vorhanden
-	clipboard     [][]rune // Kopierte Zeilen
-	selActive     bool     // Auswahl aktiv
-	selAnchorX    int      // Auswahl-Anker Spalte
-	selAnchorY    int      // Auswahl-Anker Zeile
-	dragActive    bool     // Maus-Auswahl läuft
-	searchTerm    string   // Letzter Suchbegriff
-	prompt        promptKind
-	promptInput   []rune
-	exitAfterSave bool
-	hlStyles      [][]tcell.Style // Syntax-Highlighting-Stile pro Zeichen
-	hlDirty       bool            // Highlighting muss neu berechnet werden
-	hlDebounce    time.Time       // Zeitstempel der letzten Änderung (für Debounce)
-	undoStack     []undoState
-	lastWasRune   bool // letzter Edit war Zeicheneingabe (für Undo-Gruppierung)
+	screen          tcell.Screen
+	lines           [][]rune // Der Text, gespeichert als Slice von Zeilen (Runen)
+	cursorX         int      // Aktuelle Cursor-Spalte
+	cursorY         int      // Aktuelle Cursor-Zeile
+	scrollY         int      // Erste sichtbare Zeile (vertikales Scrollen)
+	filename        string   // Geöffnete Datei (leer wenn keine)
+	dirty           bool     // Ungespeicherte Änderungen vorhanden
+	hadFinalNewline bool     // Datei endete mit Zeilenumbruch
+	crlf            bool     // Datei verwendet CRLF-Zeilenenden
+	newFile         bool     // Puffer wurde noch nie gespeichert
+	clipboard       [][]rune // Kopierte Zeilen
+	clipboardSynced bool     // Zwischenablage wurde ins System geschrieben
+	selActive       bool     // Auswahl aktiv
+	selAnchorX      int      // Auswahl-Anker Spalte
+	selAnchorY      int      // Auswahl-Anker Zeile
+	dragActive      bool     // Maus-Auswahl läuft
+	searchTerm      string   // Letzter Suchbegriff
+	prompt          promptKind
+	promptInput     []rune
+	exitAfterSave   bool
+	hlStyles        [][]tcell.Style // Syntax-Highlighting-Stile pro Zeichen
+	hlDirty         bool            // Highlighting muss neu berechnet werden
+	hlDebounce      time.Time       // Zeitstempel der letzten Änderung (für Debounce)
+	undoStack       []undoState
+	undoBytes       int       // geschätzter Speicherbedarf der Undo-Historie
+	savedHash       uint64    // Hash des zuletzt gespeicherten Puffers
+	savedSet        bool      // savedHash wurde bereits gesetzt
+	lastWasRune     bool      // letzter Edit war Zeicheneingabe (für Undo-Gruppierung)
+	statusMsg       string    // vorübergehende Meldung in der unteren Statusleiste
+	statusMsgTime   time.Time // Zeitpunkt, zu dem statusMsg gesetzt wurde
+}
+
+// setStatusMsg zeigt eine vorübergehende Meldung in der unteren Statusleiste an
+func (e *Editor) setStatusMsg(msg string) {
+	e.statusMsg = msg
+	e.statusMsgTime = time.Now()
+	e.scheduleRedraw(statusMsgDuration + 50*time.Millisecond)
 }
 
 // tokenStyle bildet chroma-Tokentypen auf tcell-Stile ab
@@ -132,18 +184,100 @@ func (e *Editor) buildHighlights() {
 // saveFile schreibt den Puffer in die geöffnete Datei
 func (e *Editor) saveFile() error {
 	if e.filename == "" {
-		return nil
+		return fmt.Errorf("kein Dateiname gesetzt")
+	}
+	sep := "\n"
+	if e.crlf {
+		sep = "\r\n"
 	}
 	var sb strings.Builder
 	for i, line := range e.lines {
 		sb.WriteString(string(line))
 		if i < len(e.lines)-1 {
-			sb.WriteByte('\n')
+			sb.WriteString(sep)
 		}
 	}
-	err := os.WriteFile(e.filename, []byte(sb.String()), 0644)
-	if err == nil {
-		e.dirty = false
+	// Eine nie gespeicherte, leere Datei bleibt leer statt nur einen
+	// Zeilenumbruch zu enthalten.
+	if e.hadFinalNewline && !(e.newFile && e.bufferEmpty()) {
+		sb.WriteString(sep)
+	}
+	if err := writeFileAtomic(e.filename, []byte(sb.String()), defaultFileMode); err != nil {
+		return err
+	}
+	e.markSaved()
+	e.newFile = false
+	e.lastWasRune = false
+	return nil
+}
+
+// bufferEmpty meldet, ob der Puffer nur aus einer leeren Zeile besteht
+func (e *Editor) bufferEmpty() bool {
+	return len(e.lines) == 1 && len(e.lines[0]) == 0
+}
+
+// writeFileAtomic schreibt über eine temporäre Datei und ersetzt das Ziel
+// anschließend per Rename. Bei einem Abbruch bleibt die Originaldatei intakt.
+func writeFileAtomic(filename string, data []byte, perm os.FileMode) error {
+	target := filename
+	if resolved, err := filepath.EvalSymlinks(filename); err == nil {
+		target = resolved
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// Neue Datei: direkt schreiben, damit die Umask berücksichtigt wird.
+			return os.WriteFile(target, data, perm)
+		}
+		return err
+	}
+	mode := info.Mode().Perm()
+	dir := filepath.Dir(target)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(target)+".qe-*")
+	if err != nil {
+		// Fallback für Verzeichnisse ohne Schreibrecht, in denen die Datei
+		// selbst aber beschreibbar ist (z.B. /etc/hosts).
+		if errors.Is(err, fs.ErrPermission) {
+			return os.WriteFile(target, data, mode)
+		}
+		return err
+	}
+	tmpName := f.Name()
+	removeTemp := func() {
+		f.Close()
+		os.Remove(tmpName)
+	}
+	if _, err := f.Write(data); err != nil {
+		removeTemp()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		removeTemp()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		removeTemp()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		os.Remove(tmpName)
+		if errors.Is(err, fs.ErrPermission) {
+			return os.WriteFile(target, data, mode)
+		}
+		return err
+	}
+	return nil
+}
+
+// saveWithStatus speichert den Puffer und meldet Fehler in der Statusleiste
+func (e *Editor) saveWithStatus() error {
+	err := e.saveFile()
+	if err != nil {
+		e.setStatusMsg("Speichern fehlgeschlagen: " + err.Error())
 	}
 	return err
 }
@@ -158,6 +292,18 @@ func (e *Editor) markChanged() {
 	e.dirty = true
 	e.hlDirty = true
 	e.hlDebounce = time.Now()
+	e.scheduleRedraw(highlightDebounce + 10*time.Millisecond)
+}
+
+// scheduleRedraw postet nach delay ein redrawEvent in die Event-Queue.
+func (e *Editor) scheduleRedraw(delay time.Duration) {
+	if e.screen == nil {
+		return
+	}
+	screen := e.screen
+	time.AfterFunc(delay, func() {
+		screen.PostEvent(redrawEvent{})
+	})
 }
 
 func (e *Editor) pushUndo() {
@@ -165,10 +311,36 @@ func (e *Editor) pushUndo() {
 	for i, line := range e.lines {
 		cp[i] = append([]rune{}, line...)
 	}
-	if len(e.undoStack) >= 1000 {
-		e.undoStack = e.undoStack[1:]
+	state := undoState{lines: cp, cursorX: e.cursorX, cursorY: e.cursorY}
+	size := undoStateSize(state)
+	if len(e.undoStack) >= maxUndoStates {
+		e.dropOldestUndo()
 	}
-	e.undoStack = append(e.undoStack, undoState{lines: cp, cursorX: e.cursorX, cursorY: e.cursorY})
+	e.undoStack = append(e.undoStack, state)
+	e.undoBytes += size
+	for e.undoBytes > maxUndoBytes && len(e.undoStack) > 1 {
+		e.dropOldestUndo()
+	}
+}
+
+// undoStateSize schätzt den Speicherbedarf eines Undo-Snapshots.
+func undoStateSize(s undoState) int {
+	size := 32
+	for _, line := range s.lines {
+		size += 24 + len(line)*4
+	}
+	return size
+}
+
+func (e *Editor) dropOldestUndo() {
+	if len(e.undoStack) == 0 {
+		return
+	}
+	e.undoBytes -= undoStateSize(e.undoStack[0])
+	if e.undoBytes < 0 {
+		e.undoBytes = 0
+	}
+	e.undoStack = e.undoStack[1:]
 }
 
 func (e *Editor) applyUndo() {
@@ -177,32 +349,66 @@ func (e *Editor) applyUndo() {
 	}
 	s := e.undoStack[len(e.undoStack)-1]
 	e.undoStack = e.undoStack[:len(e.undoStack)-1]
+	e.undoBytes -= undoStateSize(s)
+	if e.undoBytes < 0 {
+		e.undoBytes = 0
+	}
 	e.lines = s.lines
 	e.cursorX = s.cursorX
 	e.cursorY = s.cursorY
 	e.markChanged()
+	if e.savedSet {
+		e.dirty = e.bufferHash() != e.savedHash
+	} else {
+		e.dirty = !e.bufferEmpty()
+	}
 	e.selActive = false
 	e.lastWasRune = false
 }
 
-// loadFile liest eine Datei und gibt den Inhalt als Zeilen zurück
-func loadFile(filename string) ([][]rune, error) {
+// bufferHash berechnet einen Inhalts-Hash für den Dirty-Vergleich.
+func (e *Editor) bufferHash() uint64 {
+	h := fnv.New64a()
+	for i, line := range e.lines {
+		if i > 0 {
+			h.Write([]byte{'\n'})
+		}
+		h.Write([]byte(string(line)))
+	}
+	return h.Sum64()
+}
+
+// markSaved merkt sich den aktuellen Puffer als gespeicherten Stand.
+func (e *Editor) markSaved() {
+	e.dirty = false
+	e.savedHash = e.bufferHash()
+	e.savedSet = true
+}
+
+// loadFile liest eine Datei und gibt den Inhalt als Zeilen zurück.
+// trailingNL ist true, wenn die Datei mit einem Zeilenumbruch endete,
+// crlf ist true, wenn sie CRLF-Zeilenenden verwendet.
+func loadFile(filename string) (lines [][]rune, trailingNL, crlf bool, err error) {
 	data, err := os.ReadFile(filename)
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
-	raw := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	if len(raw) > 0 && raw[len(raw)-1] == "" {
+	// UTF-8 BOM entfernen, falls vorhanden
+	s := strings.TrimPrefix(string(data), "\uFEFF")
+	trailingNL = strings.HasSuffix(s, "\n")
+	crlf = strings.Contains(s, "\r\n")
+	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	if trailingNL && len(raw) > 0 && raw[len(raw)-1] == "" {
 		raw = raw[:len(raw)-1]
 	}
-	lines := make([][]rune, len(raw))
+	lines = make([][]rune, len(raw))
 	for i, l := range raw {
 		lines[i] = []rune(l)
 	}
 	if len(lines) == 0 {
 		lines = [][]rune{{}}
 	}
-	return lines, nil
+	return lines, trailingNL, crlf, nil
 }
 
 // searchFrom sucht term ab (startY, startX) vorwärts mit Wraparound.
@@ -210,17 +416,22 @@ func (e *Editor) searchFrom(term string, startY, startX int) bool {
 	n := len(e.lines)
 	for i := 0; i < n; i++ {
 		y := (startY + i) % n
-		line := string(e.lines[y])
+		line := e.lines[y]
 		sx := 0
 		if i == 0 {
 			if startX > len(line) {
 				startX = len(line)
 			}
+			if startX < 0 {
+				startX = 0
+			}
 			sx = startX
 		}
-		if idx := strings.Index(line[sx:], term); idx >= 0 {
+		// strings.Index liefert einen Byte-Offset; cursorX zählt Runen.
+		sub := string(line[sx:])
+		if idx := strings.Index(sub, term); idx >= 0 {
 			e.cursorY = y
-			e.cursorX = sx + idx
+			e.cursorX = sx + utf8.RuneCountInString(sub[:idx])
 			return true
 		}
 	}
@@ -235,6 +446,12 @@ func (e *Editor) selBounds() (startY, startX, endY, endX int) {
 		return ay, ax, cy, cx
 	}
 	return cy, cx, ay, ax
+}
+
+// selectionEmpty meldet, ob die aktive Auswahl keine Zeichen umfasst
+func (e *Editor) selectionEmpty() bool {
+	sy, sx, ey, ex := e.selBounds()
+	return sy == ey && sx == ex
 }
 
 // isInSelection prüft ob Position (y,x) innerhalb der Auswahl liegt
@@ -295,8 +512,127 @@ func (e *Editor) extendSel() {
 	}
 }
 
+// pasteClipboard fügt Zeilen am Cursor ein und ersetzt eine aktive Auswahl
+func (e *Editor) pasteClipboard(clipboard [][]rune) {
+	if clipboard == nil {
+		return
+	}
+	emptySingle := len(clipboard) == 1 && len(clipboard[0]) == 0
+	if emptySingle && (!e.selActive || e.selectionEmpty()) {
+		e.selActive = false
+		return
+	}
+	e.pushUndo()
+	e.lastWasRune = false
+	if e.selActive {
+		e.deleteSelection()
+	}
+	if emptySingle {
+		return
+	}
+	if len(clipboard) == 1 {
+		line := e.lines[e.cursorY]
+		newLine := append([]rune{}, line[:e.cursorX]...)
+		newLine = append(newLine, clipboard[0]...)
+		newLine = append(newLine, line[e.cursorX:]...)
+		e.lines[e.cursorY] = newLine
+		e.cursorX += len(clipboard[0])
+	} else {
+		n := len(clipboard)
+		curLine := e.lines[e.cursorY]
+		before := append([]rune{}, curLine[:e.cursorX]...)
+		after := append([]rune{}, curLine[e.cursorX:]...)
+		newLines := make([][]rune, n)
+		newLines[0] = append(before, clipboard[0]...)
+		for i := 1; i < n-1; i++ {
+			newLines[i] = append([]rune{}, clipboard[i]...)
+		}
+		newLines[n-1] = append(append([]rune{}, clipboard[n-1]...), after...)
+		rest := append([][]rune{}, e.lines[e.cursorY+1:]...)
+		e.lines = append(e.lines[:e.cursorY], append(newLines, rest...)...)
+		e.cursorY += n - 1
+		e.cursorX = len(clipboard[n-1])
+	}
+	e.markChanged()
+}
+
+// copyToClipboard kopiert die Auswahl oder die aktuelle Zeile.
+// clearSelection steuert, ob die Auswahl danach aufgehoben wird.
+func (e *Editor) copyToClipboard(clearSelection bool) {
+	if e.selActive && !e.selectionEmpty() {
+		e.clipboard = e.selectedText()
+	} else {
+		e.clipboard = [][]rune{append([]rune{}, e.lines[e.cursorY]...)}
+	}
+	if clearSelection {
+		e.selActive = false
+	}
+	e.writeClipboard()
+}
+
+// finishMouseSelection beendet eine Maus-Auswahl und kopiert sie automatisch.
+func (e *Editor) finishMouseSelection() {
+	e.dragActive = false
+	if e.cursorY == e.selAnchorY && e.cursorX == e.selAnchorX {
+		e.selActive = false
+		return
+	}
+	if e.selActive {
+		e.copyToClipboard(false)
+	}
+}
+
+// isRemoteSession meldet, ob qe über SSH läuft.
+func isRemoteSession() bool {
+	return os.Getenv("SSH_CONNECTION") != "" ||
+		os.Getenv("SSH_CLIENT") != "" ||
+		os.Getenv("SSH_TTY") != ""
+}
+
+// preferOSC52 entscheidet, ob OSC 52 vor den nativen Clipboard-Wegen
+// verwendet wird. QE_CLIPBOARD_MODE kann "osc52" oder "native" erzwingen.
+func preferOSC52() bool {
+	switch os.Getenv("QE_CLIPBOARD_MODE") {
+	case "osc52":
+		return true
+	case "native":
+		return false
+	default:
+		return isRemoteSession()
+	}
+}
+
+// osc52Sequence baut die OSC-52-Sequenz, inklusive tmux-Passthrough.
+func osc52Sequence(text string, tmux bool) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(text))
+	seq := "\x1b]52;c;" + encoded + "\x07"
+	if tmux {
+		// tmux DCS-Passthrough: jedes ESC im Payload muss verdoppelt werden.
+		return "\x1bPtmux;" + strings.ReplaceAll(seq, "\x1b", "\x1b\x1b") + "\x1b\\"
+	}
+	return seq
+}
+
+// writeOSC52Clipboard schreibt den Text direkt auf das Terminal.
+func writeOSC52Clipboard(text string) error {
+	if os.Getenv("GLIPPY_DISABLE_OSC52") != "" {
+		return fmt.Errorf("OSC 52 deaktiviert")
+	}
+	if len(text) > osc52MaxBytes {
+		return fmt.Errorf("Auswahl zu groß für OSC 52 (%d Bytes, max %d)", len(text), osc52MaxBytes)
+	}
+	f, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(osc52Sequence(text, os.Getenv("TMUX") != ""))
+	return err
+}
+
 // writeClipboard schreibt den Inhalt der Zwischenablage in die Systemzwischenablage
 func (e *Editor) writeClipboard() {
+	e.clipboardSynced = false
 	if len(e.clipboard) == 0 {
 		return
 	}
@@ -309,13 +645,41 @@ func (e *Editor) writeClipboard() {
 	}
 	text := sb.String()
 
-	// gtk3x Terminal: Text via Unix-Socket übergeben
-	if socketPath := os.Getenv("QE_CLIPBOARD_SOCKET"); socketPath != "" {
-		if conn, err := net.Dial("unix", socketPath); err == nil {
-			conn.Write([]byte(text))
-			conn.Close()
+	// Über SSH erreicht OSC 52 die lokale Zwischenablage, unabhängig davon,
+	// ob auf dem Remote-Host X11/Wayland verfügbar ist.
+	if preferOSC52() {
+		if err := writeOSC52Clipboard(text); err == nil {
+			// OSC 52 ist fire-and-forget: Das Terminal muss die Sequenz
+			// tatsächlich unterstützen.
+			e.setStatusMsg("Kopiert per OSC 52 — lokales Terminal muss dies unterstützen")
 			return
 		}
+	}
+
+	// gtk3x-Terminal: Text via Unix-Socket übergeben (Perl/VTE-Einbettung)
+	if socketPath := os.Getenv("QE_CLIPBOARD_SOCKET"); socketPath != "" {
+		if conn, err := net.Dial("unix", socketPath); err == nil {
+			_, writeErr := conn.Write([]byte(text))
+			conn.Close()
+			if writeErr == nil {
+				e.clipboardSynced = true
+				e.setStatusMsg("Kopiert")
+				return
+			}
+		}
+	}
+
+	if method, err := glippy.SetWithMethod(text); err == nil {
+		if method == glippy.MethodOSC52 {
+			// OSC 52 ist "fire-and-forget" — ein nil-Fehler bedeutet nur, dass die
+			// Sequenz geschrieben wurde, nicht dass das lokale Terminal sie
+			// tatsächlich übernommen hat.
+			e.setStatusMsg("Kopiert per OSC 52 — lokales Terminal muss dies unterstützen")
+		} else {
+			e.clipboardSynced = true
+			e.setStatusMsg("Kopiert")
+		}
+		return
 	}
 
 	// Fallback: wl-copy (Wayland), xclip oder xsel (X11)
@@ -327,31 +691,112 @@ func (e *Editor) writeClipboard() {
 		cmd := exec.Command(args[0], args[1:]...)
 		cmd.Stdin = strings.NewReader(text)
 		if cmd.Run() == nil {
+			e.clipboardSynced = true
+			e.setStatusMsg("Kopiert")
 			return
 		}
+	}
+
+	e.setStatusMsg("Kopieren fehlgeschlagen — keine Zwischenablage erreichbar")
+}
+
+// readClipboard versucht, den Inhalt der Systemzwischenablage zu lesen
+func (e *Editor) readClipboard() [][]rune {
+	var text string
+
+	// glippy.Get kann auf X11 ohne Antwort des Selection-Owners blockieren.
+	// Deshalb in einer Goroutine mit Timeout ausführen.
+	text = readGlippyClipboard()
+
+	// Fallback: wl-paste (Wayland), xclip oder xsel (X11)
+	if text == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), clipboardTimeout)
+		defer cancel()
+		for _, args := range [][]string{
+			{"wl-paste"},
+			{"xclip", "-selection", "clipboard", "-o"},
+			{"xsel", "--clipboard", "--output"},
+		} {
+			cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+			out, err := cmd.Output()
+			if err == nil {
+				text = string(out)
+				break
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+
+	if text == "" {
+		return nil
+	}
+
+	raw := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if len(raw) > 0 && raw[len(raw)-1] == "" {
+		raw = raw[:len(raw)-1]
+	}
+	lines := make([][]rune, len(raw))
+	for i, l := range raw {
+		lines[i] = []rune(l)
+	}
+	if len(lines) == 0 {
+		lines = [][]rune{{}}
+	}
+	return lines
+}
+
+// readGlippyClipboard liest die Systemzwischenablage mit Timeout.
+func readGlippyClipboard() string {
+	ch := make(chan string, 1)
+	go func() {
+		if s, err := glippy.Get(); err == nil {
+			ch <- s
+			return
+		}
+		ch <- ""
+	}()
+	select {
+	case s := <-ch:
+		return s
+	case <-time.After(clipboardTimeout):
+		return ""
 	}
 }
 
 func main() {
 	editor := &Editor{
-		lines:   [][]rune{{}},
-		hlDirty: true,
+		lines:           [][]rune{{}},
+		hadFinalNewline: true,
+		newFile:         true,
+		hlDirty:         true,
 	}
 
-	if len(os.Args) > 1 && os.Args[1] == "-v" {
-		fmt.Println("qe " + version)
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-v", "--version":
+			fmt.Println("qe " + versionLabel())
+			return
+		case "-h", "--help":
+			fmt.Println("Verwendung: qe [-v|--version] [Datei]")
+			return
+		}
 	}
 
 	if len(os.Args) > 1 {
 		editor.filename = os.Args[1]
-		lines, err := loadFile(editor.filename)
+		lines, hadNL, crlf, err := loadFile(editor.filename)
 		if err != nil && !os.IsNotExist(err) {
 			fmt.Fprintf(os.Stderr, "Fehler beim Öffnen der Datei: %v\n", err)
 			os.Exit(1)
 		}
 		if err == nil {
 			editor.lines = lines
+			editor.hadFinalNewline = hadNL
+			editor.crlf = crlf
+			editor.newFile = false
+			editor.markSaved()
 		}
 	}
 
@@ -364,11 +809,23 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Fehler beim Initialisieren des Terminals: %v\n", err)
 		os.Exit(1)
 	}
-	screen.EnableMouse()
-
 	editor.screen = screen
 	defer screen.Fini()
-	defer screen.DisableMouse()
+	mouseEnabled := os.Getenv("QE_DISABLE_MOUSE") == ""
+	if mouseEnabled {
+		screen.EnableMouse()
+		defer screen.DisableMouse()
+	}
+
+	// Signale in die Event-Queue umleiten, damit defer screen.Fini() läuft.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigCh)
+	go func() {
+		if _, ok := <-sigCh; ok {
+			screen.PostEvent(tcell.NewEventInterrupt(nil))
+		}
+	}()
 
 	for {
 		editor.Draw()
@@ -378,7 +835,11 @@ func main() {
 
 		switch ev := ev.(type) {
 		case *tcell.EventKey:
+			if ev.Key() != tcell.KeyRune {
+				editor.lastWasRune = false
+			}
 			if editor.prompt != promptNone {
+				editor.lastWasRune = false
 				if editor.HandlePrompt(ev) {
 					return
 				}
@@ -396,16 +857,18 @@ func main() {
 					editor.prompt = promptSaveAs
 					editor.promptInput = nil
 				} else {
-					editor.saveFile()
+					editor.saveWithStatus()
 				}
 			case tcell.KeyCtrlW:
 				editor.prompt = promptSaveAs
 				editor.promptInput = []rune(editor.filename)
-			case tcell.KeyCtrlE:
-				editor.HandleEvent(ev)
 			case tcell.KeyCtrlF:
 				editor.prompt = promptSearch
 				editor.promptInput = []rune(editor.searchTerm)
+			case tcell.KeyCtrlG:
+				if editor.searchTerm != "" {
+					editor.searchFrom(editor.searchTerm, editor.cursorY, editor.cursorX+1)
+				}
 			case tcell.KeyCtrlA:
 				editor.selActive = true
 				editor.selAnchorX = 0
@@ -418,6 +881,7 @@ func main() {
 				editor.HandleEvent(ev)
 			}
 		case *tcell.EventMouse:
+			editor.lastWasRune = false
 			col, row := ev.Position()
 			_, height := screen.Size()
 			if ev.Buttons() == tcell.Button1 {
@@ -427,10 +891,7 @@ func main() {
 					if y >= len(editor.lines) {
 						y = len(editor.lines) - 1
 					}
-					x := col - gw
-					if x > len(editor.lines[y]) {
-						x = len(editor.lines[y])
-					}
+					x := runeIndexAtCell(editor.lines[y], col-gw)
 					if ev.Modifiers()&tcell.ModShift != 0 {
 						// Shift+Klick: Auswahl vom Cursor zum Klickpunkt aufspannen
 						if !editor.selActive {
@@ -448,14 +909,20 @@ func main() {
 					editor.cursorY = y
 					editor.cursorX = x
 				}
-			} else if editor.dragActive {
+			} else if ev.Buttons() == tcell.Button2 {
+				// Mittelklick: System-Zwischenablage einmal lesen und einfügen
+				editor.pasteClipboard(editor.readClipboard())
+			} else if ev.Buttons() == tcell.Button3 {
+				// Rechtsklick: Auswahl (oder aktuelle Zeile) kopieren
 				editor.dragActive = false
-				if editor.cursorY == editor.selAnchorY && editor.cursorX == editor.selAnchorX {
-					editor.selActive = false
-				}
+				editor.copyToClipboard(false)
+			} else if editor.dragActive {
+				editor.finishMouseSelection()
 			}
 		case *tcell.EventResize:
 			screen.Sync()
+		case *tcell.EventInterrupt:
+			return
 		}
 	}
 }
@@ -473,7 +940,11 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 					e.prompt = promptSaveAs
 					e.exitAfterSave = true
 				} else {
-					e.saveFile()
+					if err := e.saveWithStatus(); err != nil {
+						e.prompt = promptNone
+						e.exitAfterSave = false
+						return false
+					}
 					return true
 				}
 			case 'n', 'N':
@@ -481,33 +952,6 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 			}
 		case tcell.KeyEscape:
 			e.prompt = promptNone
-		}
-
-	case promptFilename:
-		switch ev.Key() {
-		case tcell.KeyEnter:
-			if len(e.promptInput) > 0 {
-				e.filename = string(e.promptInput)
-				e.promptInput = nil
-				e.prompt = promptNone
-				e.hlDirty = true
-				e.hlDebounce = time.Now()
-				e.saveFile()
-				if e.exitAfterSave {
-					e.exitAfterSave = false
-					return true
-				}
-			}
-		case tcell.KeyEscape:
-			e.promptInput = nil
-			e.prompt = promptNone
-			e.exitAfterSave = false
-		case tcell.KeyBackspace, tcell.KeyBackspace2:
-			if len(e.promptInput) > 0 {
-				e.promptInput = e.promptInput[:len(e.promptInput)-1]
-			}
-		case tcell.KeyRune:
-			e.promptInput = append(e.promptInput, ev.Rune())
 		}
 
 	case promptSaveAs:
@@ -519,7 +963,10 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 				e.prompt = promptNone
 				e.hlDirty = true
 				e.hlDebounce = time.Now()
-				e.saveFile()
+				if err := e.saveWithStatus(); err != nil {
+					e.exitAfterSave = false
+					return false
+				}
 				if e.exitAfterSave {
 					e.exitAfterSave = false
 					return true
@@ -572,9 +1019,14 @@ func (e *Editor) HandlePrompt(ev *tcell.EventKey) bool {
 
 // HandleEvent verarbeitet Tasteneingaben und ändert den Textpuffer
 func (e *Editor) HandleEvent(ev *tcell.EventKey) {
+	// Jede Nicht-Rune-Aktion beendet eine Undo-Gruppe (z.B. Cursorbewegung).
+	if ev.Key() != tcell.KeyRune {
+		e.lastWasRune = false
+	}
 	if e.selActive {
 		switch ev.Key() {
 		case tcell.KeyBackspace, tcell.KeyBackspace2, tcell.KeyDelete, tcell.KeyRune, tcell.KeyEnter, tcell.KeyCtrlC, tcell.KeyTab,
+			tcell.KeyCtrlV, tcell.KeyF8,
 			tcell.KeyLeft, tcell.KeyRight, tcell.KeyUp, tcell.KeyDown,
 			tcell.KeyHome, tcell.KeyEnd:
 			// diese Tasten verwalten die Auswahl selbst
@@ -602,12 +1054,19 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		e.markChanged()
 
 	case tcell.KeyBackspace, tcell.KeyBackspace2:
-		e.pushUndo()
-		e.lastWasRune = false
 		if e.selActive {
+			if e.selectionEmpty() {
+				e.selActive = false
+				return
+			}
+			e.pushUndo()
 			e.deleteSelection()
 			return
 		}
+		if e.cursorX == 0 && e.cursorY == 0 {
+			return
+		}
+		e.pushUndo()
 		if e.cursorX > 0 {
 			line := e.lines[e.cursorY]
 			e.lines[e.cursorY] = append(line[:e.cursorX-1], line[e.cursorX:]...)
@@ -624,13 +1083,20 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		}
 
 	case tcell.KeyDelete:
-		e.pushUndo()
-		e.lastWasRune = false
 		if e.selActive {
+			if e.selectionEmpty() {
+				e.selActive = false
+				return
+			}
+			e.pushUndo()
 			e.deleteSelection()
 			return
 		}
 		line := e.lines[e.cursorY]
+		if e.cursorX >= len(line) && e.cursorY == len(e.lines)-1 {
+			return
+		}
+		e.pushUndo()
 		if e.cursorX < len(line) {
 			e.lines[e.cursorY] = append(line[:e.cursorX], line[e.cursorX+1:]...)
 			e.markChanged()
@@ -658,7 +1124,7 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 
 	case tcell.KeyPgUp:
 		_, height := e.screen.Size()
-		textHeight := height - 2
+		textHeight := height - statusBars
 		e.cursorY -= textHeight
 		if e.cursorY < 0 {
 			e.cursorY = 0
@@ -669,7 +1135,7 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 
 	case tcell.KeyPgDn:
 		_, height := e.screen.Size()
-		textHeight := height - 2
+		textHeight := height - statusBars
 		e.cursorY += textHeight
 		if e.cursorY >= len(e.lines) {
 			e.cursorY = len(e.lines) - 1
@@ -722,47 +1188,31 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		}
 
 	case tcell.KeyCtrlC:
-		if e.selActive {
-			e.clipboard = e.selectedText()
-			e.selActive = false
-		} else {
-			e.clipboard = [][]rune{append([]rune{}, e.lines[e.cursorY]...)}
-		}
-		e.writeClipboard()
+		e.copyToClipboard(true)
 
 	case tcell.KeyCtrlV:
-		if e.clipboard == nil {
-			break
-		}
-		e.pushUndo()
-		e.lastWasRune = false
-		if len(e.clipboard) == 1 {
-			newLine := append([]rune{}, e.clipboard[0]...)
-			e.lines = append(e.lines, nil)
-			copy(e.lines[e.cursorY+1:], e.lines[e.cursorY:])
-			e.lines[e.cursorY] = newLine
-			e.cursorX = 0
-		} else {
-			n := len(e.clipboard)
-			curLine := e.lines[e.cursorY]
-			before := append([]rune{}, curLine[:e.cursorX]...)
-			after := append([]rune{}, curLine[e.cursorX:]...)
-			newLines := make([][]rune, n)
-			newLines[0] = append(before, e.clipboard[0]...)
-			for i := 1; i < n-1; i++ {
-				newLines[i] = append([]rune{}, e.clipboard[i]...)
+		clipboard := e.clipboard
+		if clipboard == nil || e.clipboardSynced {
+			if ext := e.readClipboard(); ext != nil {
+				clipboard = ext
 			}
-			newLines[n-1] = append(append([]rune{}, e.clipboard[n-1]...), after...)
-			rest := append([][]rune{}, e.lines[e.cursorY+1:]...)
-			e.lines = append(e.lines[:e.cursorY], append(newLines, rest...)...)
-			e.cursorY += n - 1
-			e.cursorX = len(e.clipboard[n-1])
 		}
-		e.markChanged()
+		e.pasteClipboard(clipboard)
 
 	case tcell.KeyF8:
+		if e.selActive {
+			if e.selectionEmpty() {
+				e.selActive = false
+				return
+			}
+			e.pushUndo()
+			e.deleteSelection()
+			return
+		}
+		if len(e.lines) == 1 && len(e.lines[0]) == 0 {
+			return
+		}
 		e.pushUndo()
-		e.lastWasRune = false
 		if len(e.lines) == 1 {
 			e.lines[0] = []rune{}
 		} else {
@@ -777,9 +1227,7 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 		e.markChanged()
 
 	case tcell.KeyTab:
-		if !e.lastWasRune {
-			e.pushUndo()
-		}
+		e.pushUndo()
 		e.lastWasRune = false
 		if e.selActive {
 			e.deleteSelection()
@@ -810,6 +1258,106 @@ func (e *Editor) HandleEvent(ev *tcell.EventKey) {
 	}
 }
 
+// graphemeCellWidth liefert die Anzeigebreite eines Graphem-Clusters.
+// Tabs werden bis zur nächsten Tab-Position erweitert.
+func graphemeCellWidth(cluster string, col int) int {
+	if cluster == "\t" {
+		return tabWidth - (col % tabWidth)
+	}
+	w := uniseg.StringWidth(cluster)
+	if w <= 0 {
+		w = 1
+	}
+	return w
+}
+
+// cellColumnAt rechnet eine Runen-Position in eine Bildschirmspalte um.
+func cellColumnAt(line []rune, runeIdx int) int {
+	if runeIdx <= 0 {
+		return 0
+	}
+	if runeIdx > len(line) {
+		runeIdx = len(line)
+	}
+	col, consumed := 0, 0
+	g := uniseg.NewGraphemes(string(line))
+	for g.Next() {
+		cluster := g.Str()
+		n := utf8.RuneCountInString(cluster)
+		if consumed+n > runeIdx {
+			break
+		}
+		col += graphemeCellWidth(cluster, col)
+		consumed += n
+		if consumed == runeIdx {
+			break
+		}
+	}
+	return col
+}
+
+// runeIndexAtCell rechnet eine Bildschirmspalte in eine Runen-Position um.
+func runeIndexAtCell(line []rune, target int) int {
+	if target <= 0 {
+		return 0
+	}
+	col, idx := 0, 0
+	g := uniseg.NewGraphemes(string(line))
+	for g.Next() {
+		cluster := g.Str()
+		w := graphemeCellWidth(cluster, col)
+		if target < col+w {
+			return idx
+		}
+		col += w
+		idx += utf8.RuneCountInString(cluster)
+		if target == col {
+			return idx
+		}
+	}
+	return len(line)
+}
+
+// textCellWidth liefert die Anzeigebreite einer Zeichenkette.
+func textCellWidth(s string) int {
+	col := 0
+	g := uniseg.NewGraphemes(s)
+	for g.Next() {
+		col += graphemeCellWidth(g.Str(), col)
+	}
+	return col
+}
+
+// drawLine zeichnet eine Pufferzeile unter Berücksichtigung von
+// Graphem-Clustern, doppelbreiten Zeichen und Tab-Erweiterung.
+func (e *Editor) drawLine(lineIdx, screenY, gw, width int) {
+	cellCol, runeIdx := 0, 0
+	g := uniseg.NewGraphemes(string(e.lines[lineIdx]))
+	for g.Next() && gw+cellCol < width {
+		cluster := g.Str()
+		w := graphemeCellWidth(cluster, cellCol)
+		if cellCol+w > width-gw {
+			break
+		}
+		style := tcell.StyleDefault
+		if e.hlStyles != nil && lineIdx < len(e.hlStyles) && runeIdx < len(e.hlStyles[lineIdx]) {
+			style = e.hlStyles[lineIdx][runeIdx]
+		}
+		if e.selActive && e.isInSelection(lineIdx, runeIdx) {
+			style = style.Reverse(true)
+		}
+		if cluster == "\t" {
+			for i := 0; i < w; i++ {
+				e.screen.SetContent(gw+cellCol+i, screenY, ' ', nil, style)
+			}
+		} else {
+			e.screen.Put(gw+cellCol, screenY, cluster, style)
+		}
+		cellCol += w
+		runeIdx += utf8.RuneCountInString(cluster)
+	}
+}
+
 // Draw zeichnet den Text und den Cursor auf den Bildschirm
 func (e *Editor) Draw() {
 	if e.hlDirty && time.Since(e.hlDebounce) >= highlightDebounce {
@@ -818,7 +1366,7 @@ func (e *Editor) Draw() {
 
 	e.screen.Clear()
 	width, height := e.screen.Size()
-	textHeight := height - 2
+	textHeight := height - statusBars
 
 	// Scrollposition anpassen
 	if e.cursorY < e.scrollY {
@@ -838,7 +1386,7 @@ func (e *Editor) Draw() {
 	if e.dirty {
 		name += " *"
 	}
-	topMsg := fmt.Sprintf(" qe %s  %s  Line %d/%d ", version, name, e.cursorY+1, len(e.lines))
+	topMsg := fmt.Sprintf(" qe %s  %s  Line %d/%d ", versionLabel(), name, e.cursorY+1, len(e.lines))
 	drawBar(e.screen, 0, width, topMsg, barStyle)
 
 	// Untere Leiste
@@ -846,14 +1394,16 @@ func (e *Editor) Draw() {
 	switch e.prompt {
 	case promptSaveExit:
 		bottomMsg = " Änderungen speichern? [J=Ja  N=Nein  Esc=Abbrechen] "
-	case promptFilename:
-		bottomMsg = " Dateiname: " + string(e.promptInput)
 	case promptSaveAs:
 		bottomMsg = " Speichern unter: " + string(e.promptInput)
 	case promptSearch:
 		bottomMsg = " Suchen: " + string(e.promptInput)
 	default:
-		bottomMsg = " ^S Speichern   ^W Speichern unter   ^X Beenden   ^Z Rückgängig   ^F Suchen   ^A Alles auswählen   ^C Kopieren   ^V Einfügen   F8 Zeile löschen "
+		if e.statusMsg != "" && time.Since(e.statusMsgTime) < statusMsgDuration {
+			bottomMsg = " " + e.statusMsg + " "
+		} else {
+			bottomMsg = " ^S Speichern   ^W Speichern unter   ^X Beenden   ^Z Rückgängig   ^F Suchen   ^G Weitersuchen   ^A Alles auswählen   ^C Kopieren   ^V Einfügen   F8 Zeile löschen "
+		}
 	}
 	drawBar(e.screen, height-1, width, bottomMsg, barStyle)
 
@@ -870,48 +1420,30 @@ func (e *Editor) Draw() {
 		for j, ch := range numStr {
 			e.screen.SetContent(j, screenY, ch, nil, gutterStyle)
 		}
-		for x, ch := range e.lines[lineIdx] {
-			if x >= width-gw {
-				break
-			}
-			style := tcell.StyleDefault
-			if e.hlStyles != nil && lineIdx < len(e.hlStyles) && x < len(e.hlStyles[lineIdx]) {
-				style = e.hlStyles[lineIdx][x]
-			}
-			if e.selActive && e.isInSelection(lineIdx, x) {
-				style = style.Reverse(true)
-			}
-			e.screen.SetContent(x+gw, screenY, ch, nil, style)
-		}
+		e.drawLine(lineIdx, screenY, gw, width)
 	}
 
 	// Cursor positionieren
 	switch e.prompt {
-	case promptFilename:
-		cx := len([]rune(" Dateiname: ")) + len(e.promptInput)
-		if cx < width {
-			e.screen.ShowCursor(cx, height-1)
-		} else {
-			e.screen.HideCursor()
-		}
 	case promptSaveAs:
-		cx := len([]rune(" Speichern unter: ")) + len(e.promptInput)
+		cx := textCellWidth(" Speichern unter: " + string(e.promptInput))
 		if cx < width {
 			e.screen.ShowCursor(cx, height-1)
 		} else {
 			e.screen.HideCursor()
 		}
 	case promptSearch:
-		cx := len([]rune(" Suchen: ")) + len(e.promptInput)
+		cx := textCellWidth(" Suchen: " + string(e.promptInput))
 		if cx < width {
 			e.screen.ShowCursor(cx, height-1)
 		} else {
 			e.screen.HideCursor()
 		}
 	default:
+		cx := gw + cellColumnAt(e.lines[e.cursorY], e.cursorX)
 		screenCursorY := e.cursorY - e.scrollY + 1
-		if e.cursorX+gw < width && screenCursorY >= 1 && screenCursorY <= textHeight {
-			e.screen.ShowCursor(e.cursorX+gw, screenCursorY)
+		if cx < width && screenCursorY >= 1 && screenCursorY <= textHeight {
+			e.screen.ShowCursor(cx, screenCursorY)
 		} else {
 			e.screen.HideCursor()
 		}
@@ -920,12 +1452,24 @@ func (e *Editor) Draw() {
 
 // drawBar füllt eine horizontale Zeile mit msg (aufgefüllt bis width)
 func drawBar(screen tcell.Screen, y, width int, msg string, style tcell.Style) {
-	runes := []rune(msg)
-	for x := 0; x < width; x++ {
-		ch := ' '
-		if x < len(runes) {
-			ch = runes[x]
+	col := 0
+	g := uniseg.NewGraphemes(msg)
+	for g.Next() && col < width {
+		cluster := g.Str()
+		w := graphemeCellWidth(cluster, col)
+		if col+w > width {
+			break
 		}
-		screen.SetContent(x, y, ch, nil, style)
+		if cluster == "\t" {
+			for i := 0; i < w; i++ {
+				screen.SetContent(col+i, y, ' ', nil, style)
+			}
+		} else {
+			screen.Put(col, y, cluster, style)
+		}
+		col += w
+	}
+	for ; col < width; col++ {
+		screen.SetContent(col, y, ' ', nil, style)
 	}
 }

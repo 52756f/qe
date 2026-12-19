@@ -1,5 +1,11 @@
 # compiled binary
 qe
 
+# local auto-incrementing build counter
+.buildnum
+
 # scratch files
 neu.txt
+
+# personal session-resume helper, not part of the project
+resumeclaude
